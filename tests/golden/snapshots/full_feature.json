@@ -1413,8 +1413,8 @@
       "sha256": "c56d8d2cbb9ccdeb"
     },
     "services/api/docker-compose.yaml": {
-      "size": 866,
-      "sha256": "66de67c35887d2bb"
+      "size": 1015,
+      "sha256": "b8e7bd82761f2700"
     },
     "services/api/entrypoint.sh": {
       "size": 880,

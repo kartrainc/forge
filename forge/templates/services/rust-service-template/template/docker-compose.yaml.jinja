@@ -1,6 +1,13 @@
 services:
   app:
-    build: .
+    build:
+      context: .
+      # The Dockerfile's named contexts, bound as the root compose binds them.
+      additional_contexts:
+{%- if include_platform_auth | default(false) %}
+        packages: ../../packages
+{%- endif %}
+        project_root: ../..
     ports:
       - "{{ server_port }}:{{ server_port }}"
     environment:
