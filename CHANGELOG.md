@@ -31,6 +31,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   switch to the in-memory store once (a failed connection at startup, or the first failed operation on any path, the
   rate limiter's pipeline included) and each recovery once. Both stay unlabelled, exported at 0 from the start.
 
+### Services: the standalone compose file builds
+
+- **Fixed:** each service's own `docker-compose.yaml` (Python, Node, Go and Rust) declared `build: .`, while its
+  Dockerfile copies from the named contexts `project_root` and, with platform auth, `packages`, so
+  `docker compose build` in the service failed on a clean checkout. The file now binds them as the root compose does:
+  `project_root: ../..` always, `packages: ../../packages` when the project ships `packages/`. An untouched file is
+  updated by `forge --update`; an edited one gets a `.forge-merge` proposal.
+
 ### Vue: live queries — the `event_stream` transport and a `live_query` extra
 
 - `event_stream` gains forge's own transport, `openEventStream` (`src/shared/composables/openEventStream.ts`, with

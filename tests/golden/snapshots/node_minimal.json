@@ -65,7 +65,7 @@
       "sha256": "d33edd38ffa8a1cd"
     },
     "services/api/.copier-answers.yml": {
-      "size": 545,
+      "size": 549,
       "sha256": "<version-dependent>"
     },
     "services/api/.dockerignore": {
@@ -121,8 +121,8 @@
       "sha256": "df00a3432c3443ff"
     },
     "services/api/docker-compose.yaml": {
-      "size": 851,
-      "sha256": "bd0b60c4564fa83c"
+      "size": 1000,
+      "sha256": "56c8855f669cd1fe"
     },
     "services/api/entrypoint.sh": {
       "size": 697,

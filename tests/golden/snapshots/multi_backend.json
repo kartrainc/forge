@@ -73,7 +73,7 @@
       "sha256": "82b0c7890af71f28"
     },
     "services/api-node/.copier-answers.yml": {
-      "size": 566,
+      "size": 570,
       "sha256": "<version-dependent>"
     },
     "services/api-node/.dockerignore": {
@@ -129,8 +129,8 @@
       "sha256": "e048b15e25111c87"
     },
     "services/api-node/docker-compose.yaml": {
-      "size": 861,
-      "sha256": "45db927c79c57976"
+      "size": 1010,
+      "sha256": "280ac8bf8a78882b"
     },
     "services/api-node/entrypoint.sh": {
       "size": 702,
@@ -357,7 +357,7 @@
       "sha256": "264370db3ae0a104"
     },
     "services/api-py/.copier-answers.yml": {
-      "size": 563,
+      "size": 567,
       "sha256": "<version-dependent>"
     },
     "services/api-py/.env.example": {
@@ -425,8 +425,8 @@
       "sha256": "5a2128c8b98d50ce"
     },
     "services/api-py/docker-compose.yaml": {
-      "size": 872,
-      "sha256": "213012e7ba45724c"
+      "size": 1021,
+      "sha256": "f5cdd40221a4dae3"
     },
     "services/api-py/entrypoint.sh": {
       "size": 883,

@@ -61,11 +61,11 @@
       "sha256": "6b2aa6e589fd88e2"
     },
     "forge.toml": {
-      "size": 24601,
+      "size": 25079,
       "sha256": "<version-dependent>"
     },
     "services/api/.copier-answers.yml": {
-      "size": 540,
+      "size": 551,
       "sha256": "<version-dependent>"
     },
     "services/api/.env.example": {
@@ -117,8 +117,8 @@
       "sha256": "641ad62519feecff"
     },
     "services/api/docker-compose.yaml": {
-      "size": 1179,
-      "sha256": "85252244f63144a2"
+      "size": 1328,
+      "sha256": "02b2ae074279e387"
     },
     "services/api/migrations/0001_initial.sql": {
       "size": 1494,

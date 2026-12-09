@@ -189,7 +189,7 @@
       "sha256": "77ac9733140f48bb"
     },
     "apps/admin/.copier-answers.yml": {
-      "size": 1339,
+      "size": 1613,
       "sha256": "<version-dependent>"
     },
     "apps/admin/.dockerignore": {
@@ -725,7 +725,7 @@
       "sha256": "121f68f0347a5788"
     },
     "apps/frontend/.copier-answers.yml": {
-      "size": 1355,
+      "size": 1627,
       "sha256": "<version-dependent>"
     },
     "apps/frontend/.dockerignore": {
@@ -2053,7 +2053,7 @@
       "sha256": "6a297166e4ea6962"
     },
     "forge.toml": {
-      "size": 186570,
+      "size": 187758,
       "sha256": "<version-dependent>"
     },
     "package.json": {
@@ -2177,7 +2177,7 @@
       "sha256": "459f95079ae5c647"
     },
     "services/api/.copier-answers.yml": {
-      "size": 543,
+      "size": 554,
       "sha256": "<version-dependent>"
     },
     "services/api/.env.example": {
@@ -2245,8 +2245,8 @@
       "sha256": "c56d8d2cbb9ccdeb"
     },
     "services/api/docker-compose.yaml": {
-      "size": 866,
-      "sha256": "66de67c35887d2bb"
+      "size": 1048,
+      "sha256": "f2d97f5b57548441"
     },
     "services/api/entrypoint.sh": {
       "size": 880,
@@ -2781,7 +2781,7 @@
       "sha256": "f35106d8d70d3f4c"
     },
     "tests/e2e/.copier-answers.yml": {
-      "size": 590,
+      "size": 601,
       "sha256": "<version-dependent>"
     },
     "tests/e2e/Dockerfile": {
