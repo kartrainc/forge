@@ -35,7 +35,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 - **Fixed:** each service's own `docker-compose.yaml` (Python, Node, Go and Rust) declared `build: .`, while its
   Dockerfile copies from the named contexts `project_root` and, with platform auth, `packages`, so
-  `docker compose build` in the service failed on a clean checkout. The file now binds them as the root compose does:
+  `docker compose build` in the service failed on a clean checkout for Node and Rust, and for Python and Go with
+  platform auth. The file now binds them as the root compose does:
   `project_root: ../..` always, `packages: ../../packages` when the project ships `packages/`. An untouched file is
   updated by `forge --update`; an edited one gets a `.forge-merge` proposal.
 

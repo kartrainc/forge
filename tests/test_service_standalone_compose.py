@@ -24,15 +24,15 @@ from forge.config import (
 from forge.generator import generate
 
 _COPY_FROM = re.compile(r"^\s*COPY\s+(?:--\S+\s+)*--from=(\S+)", re.MULTILINE | re.IGNORECASE)
+_MOUNT_FROM = re.compile(r"--mount=\S*?\bfrom=([^,\s]+)", re.IGNORECASE)
 _STAGE = re.compile(r"^\s*FROM\s+(?:--\S+\s+)*\S+\s+AS\s+(\S+)", re.MULTILINE | re.IGNORECASE)
 
 
 def _named_contexts(dockerfile: str) -> set[str]:
     stages = {name.lower() for name in _STAGE.findall(dockerfile)}
+    names = set(_COPY_FROM.findall(dockerfile)) | set(_MOUNT_FROM.findall(dockerfile))
     return {
-        name
-        for name in _COPY_FROM.findall(dockerfile)
-        if name.lower() not in stages and ":" not in name and "/" not in name
+        name for name in names if name.lower() not in stages and ":" not in name and "/" not in name
     }
 
 
