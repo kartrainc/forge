@@ -57,11 +57,11 @@
       "sha256": "0d5d5e297f0ee7a4"
     },
     "forge.toml": {
-      "size": 53693,
+      "size": 53215,
       "sha256": "<version-dependent>"
     },
     "services/api/.copier-answers.yml": {
-      "size": 555,
+      "size": 544,
       "sha256": "<version-dependent>"
     },
     "services/api/.env.example": {

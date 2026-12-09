@@ -73,7 +73,7 @@
       "sha256": "82b0c7890af71f28"
     },
     "services/api-node/.copier-answers.yml": {
-      "size": 570,
+      "size": 566,
       "sha256": "<version-dependent>"
     },
     "services/api-node/.dockerignore": {
@@ -357,7 +357,7 @@
       "sha256": "264370db3ae0a104"
     },
     "services/api-py/.copier-answers.yml": {
-      "size": 567,
+      "size": 563,
       "sha256": "<version-dependent>"
     },
     "services/api-py/.env.example": {
