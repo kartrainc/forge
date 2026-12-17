@@ -19,15 +19,18 @@ from app.core.errors import (
     Error,
     global_exception_handler,
     http_exception_handler,
+    redis_busy_handler,
     validation_exception_handler,
 )
 from app.core.lifecycle import AppLifecycle
 from app.gatekeeper.apikeys_api import router as apikeys_router
 from app.gatekeeper.config import get_settings as gatekeeper_settings
+from app.gatekeeper.redis import RedisBusy
 from app.gatekeeper.routes import router as gatekeeper_router
 from app.gatekeeper.routes_jwks import router as gatekeeper_jwks_router
 from app.gatekeeper.routes_session import router as gatekeeper_session_router
 from app.gatekeeper.service_token import router as gatekeeper_service_token_router
+from app.middleware.admission import AdmissionMiddleware
 from app.middleware.api_version import ApiVersionMiddleware
 from app.middleware.logging import RequestLoggingMiddleware
 from app.middleware.security_headers import SecurityHeadersMiddleware
@@ -54,6 +57,14 @@ def _configure_middleware(app: FastAPI, cfg: Settings) -> None:
 
     app.add_middleware(SecurityHeadersMiddleware)
     app.add_middleware(ApiVersionMiddleware, current_version="v1")
+    # Added last, so it runs first: an overloaded process refuses before any
+    # other middleware spends work on the request.
+    gk = gatekeeper_settings()
+    app.add_middleware(
+        AdmissionMiddleware,
+        max_in_flight=gk.gatekeeper_max_in_flight,
+        budget_seconds=gk.gatekeeper_request_budget_seconds,
+    )
 
 
 def _configure_routers(app: FastAPI) -> None:
@@ -76,6 +87,7 @@ def _configure_routers(app: FastAPI) -> None:
 def _configure_exceptions(app: FastAPI) -> None:
     """Register global exception handlers."""
     app.add_exception_handler(StarletteHTTPException, http_exception_handler)
+    app.add_exception_handler(RedisBusy, redis_busy_handler)
     app.add_exception_handler(RequestValidationError, validation_exception_handler)
     app.add_exception_handler(Exception, global_exception_handler)
 

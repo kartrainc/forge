@@ -2154,3 +2154,77 @@ async def test_admin_api_and_realm_probe_stay_in_the_cluster(public_keycloak, mo
         async with AppLifecycle.lifespan(FastAPI()):
             pass
     assert probed == ["https://issuer.test"]
+
+
+# ── Overload ─────────────────────────────────────────────────────────────────
+
+
+async def test_a_busy_redis_answers_503_and_keeps_every_session(runtime):
+    """A timeout while Redis still answers is overload: /auth answers 503 with
+    Retry-After through the generated handler, and the live store stays."""
+    import redis.asyncio as redis_asyncio
+    from app.gatekeeper import redis as redis_module
+
+    r = runtime
+    store = redis_module.get_redis()
+    store._answered()
+    before = REGISTRY.get_sample_value(
+        "gatekeeper_overload_refusals_total", {"reason": "redis_busy"}
+    ) or 0.0
+
+    async def timed_out(*args, **kwargs):
+        raise redis_asyncio.TimeoutError("Timeout reading from socket")
+
+    client = _generated_handlers(r)
+    try:
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(r.redis, "get", timed_out)
+            busy = await client.get("/auth", headers=API)
+        after = await client.get("/auth", headers=API)
+    finally:
+        await client.aclose()
+    assert busy.status_code == 503
+    assert busy.headers["retry-after"] == "1"
+    assert busy.json() == {"code": "overloaded"}
+    assert "authorization" not in busy.headers
+    assert store.backend_name == "redis"
+    assert REGISTRY.get_sample_value(
+        "gatekeeper_overload_refusals_total", {"reason": "redis_busy"}
+    ) == before + 1
+    assert after.status_code == 200
+
+
+async def test_admission_runs_first_with_the_configured_limits(runtime, monkeypatch):
+    from app.core.config import settings
+    from app.main import _configure_middleware
+    from app.middleware.admission import AdmissionMiddleware
+
+    monkeypatch.setattr(runtime.cfg, "gatekeeper_max_in_flight", 7)
+    monkeypatch.setattr(runtime.cfg, "gatekeeper_request_budget_seconds", 1.5)
+    app = FastAPI()
+    _configure_middleware(app, settings)
+    outermost = app.user_middleware[0]
+    assert outermost.cls is AdmissionMiddleware
+    assert outermost.kwargs == {"max_in_flight": 7, "budget_seconds": 1.5}
+
+
+async def test_a_full_process_refuses_auth_but_not_its_probes(runtime):
+    """The generated routes behind the middleware: /auth is refused at once,
+    the liveness probe still answers."""
+    from app.middleware.admission import AdmissionMiddleware
+
+    r = runtime
+    admission = AdmissionMiddleware(r.app, max_in_flight=1, budget_seconds=5.0)
+    admission.in_flight = 1
+    client = httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=admission), base_url="http://app.localhost"
+    )
+    client.cookies = r.client.cookies
+    try:
+        refused = await client.get("/auth", headers=API)
+        live = await client.get("/api/v1/live")
+    finally:
+        await client.aclose()
+    assert refused.status_code == 503
+    assert refused.headers["retry-after"] == "1"
+    assert live.status_code == 200

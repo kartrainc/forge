@@ -46,6 +46,15 @@ class GatekeeperSettings(BaseSettings):
     | SIGNING_KEY_DIR           | PEM directory for FileKeyRing                |
     | KMS_KEY_ARN               | AWS KMS asymmetric key ARN (kms backend)     |
     | ADMIN_ROLE                | Realm role required to manage API keys       |
+    | GATEKEEPER_MAX_IN_FLIGHT  | Requests a process serves at once (32); more |
+    |                           | are refused with 503 and Retry-After         |
+    | GATEKEEPER_REQUEST_BUDGET_SECONDS | A request's time limit (2); past it  |
+    |                           | the work stops and the answer is 503         |
+    | REDIS_POOL_TIMEOUT_SECONDS | Wait for a free Redis connection (0.5)      |
+    | REDIS_SOCKET_TIMEOUT_SECONDS | Limit of one Redis operation (1)          |
+    | REDIS_CONNECT_TIMEOUT_SECONDS | Limit of opening a connection (0.5)      |
+    | REDIS_OUTAGE_AFTER_SECONDS | Timeouts without an answer this long switch |
+    |                           | to the in-memory store (5)                   |
     """
 
     model_config = SettingsConfigDict(
@@ -68,6 +77,15 @@ class GatekeeperSettings(BaseSettings):
 
     # Redis
     redis_url: str = "redis://redis:6379"
+    redis_pool_timeout_seconds: float = Field(default=0.5, gt=0)
+    redis_socket_timeout_seconds: float = Field(default=1.0, gt=0)
+    redis_connect_timeout_seconds: float = Field(default=0.5, gt=0)
+    redis_outage_after_seconds: float = Field(default=5.0, gt=0)
+
+    # Overload: a process admits this many requests at once, each within its
+    # budget; the rest are refused with 503 at once instead of queueing.
+    gatekeeper_max_in_flight: int = Field(default=32, ge=1)
+    gatekeeper_request_budget_seconds: float = Field(default=2.0, gt=0)
 
     # Rate limiting
     default_rate_limit: int = 600  # requests per minute

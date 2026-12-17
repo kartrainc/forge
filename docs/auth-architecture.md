@@ -450,6 +450,12 @@ the gatekeeper resolves from Redis with a 60s in-process cache).
 | `SVC_AUTH_BACKEND` | `preshared` | `k8s` (projected SA tokens) and `mtls` are follow-ups |
 | `TENANT_ID_CLAIM` | `https://forge/tenant_id` | JWT claim name for the tenant UUID |
 | `DEFAULT_RATE_LIMIT` | `600` | requests/minute per tenant — distinct from session-extension rate limit (4/min/session); a project can key `/auth`'s limit otherwise ([ADR-017](architecture-decisions/ADR-017-a-rate-limit-key-port-for-the-gatekeeper.md)) |
+| `GATEKEEPER_MAX_IN_FLIGHT` | `32` | requests a process serves at once; more get 503 with `Retry-After` ([ADR-018](architecture-decisions/ADR-018-overload-protection-for-the-gatekeeper.md)) |
+| `GATEKEEPER_REQUEST_BUDGET_SECONDS` | `2` | a request's time limit; past it the work stops and the answer is 503 |
+| `REDIS_POOL_TIMEOUT_SECONDS` | `0.5` | wait for a free Redis connection (pool: `GATEKEEPER_MAX_IN_FLIGHT` + 4) |
+| `REDIS_SOCKET_TIMEOUT_SECONDS` | `1` | limit of one Redis operation |
+| `REDIS_CONNECT_TIMEOUT_SECONDS` | `0.5` | limit of opening a Redis connection |
+| `REDIS_OUTAGE_AFTER_SECONDS` | `5` | timeouts without any answer this long switch to the in-memory store; shorter ones answer 503 |
 
 ## Compliance notes
 

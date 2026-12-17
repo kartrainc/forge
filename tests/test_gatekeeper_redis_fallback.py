@@ -82,7 +82,7 @@ def _live(gk_redis: Any, client: Any) -> Any:
 def test_a_failed_connection_at_startup_counts_one_fallback(
     gk_redis: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(gk_redis.redis, "from_url", lambda *a, **k: _DownClient(), raising=False)
+    monkeypatch.setattr(gk_redis, "_open_client", lambda *a, **k: _DownClient())
     store = gk_redis.ResilientRedis("redis://unused")
     store._schedule_reconnect = lambda: None
     asyncio.run(store.connect())

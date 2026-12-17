@@ -1,7 +1,7 @@
 import logging
 
 from fastapi import Request, status
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -75,4 +75,19 @@ def global_exception_handler(request: Request, exc: Exception) -> JSONResponse:
             message="Internal Server Error",
             type="ServerException",
         ).model_dump(),
+    )
+
+
+def redis_busy_handler(request: Request, exc: Exception) -> Response:
+    """No Redis answer in time (``RedisBusy``): overload, not an error to log
+    per request. 503 with ``Retry-After``, counted by reason."""
+    from app.gatekeeper.metrics import OVERLOAD_REFUSALS
+    from app.middleware.admission import OVERLOADED_BODY, RETRY_AFTER_SECONDS
+
+    OVERLOAD_REFUSALS.labels(reason="redis_busy").inc()
+    return Response(
+        OVERLOADED_BODY,
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        media_type="application/json",
+        headers={"Retry-After": str(RETRY_AFTER_SECONDS)},
     )
