@@ -136,6 +136,18 @@ def test_timeouts_that_go_on_for_outage_after_switch_to_memory(gk_redis: Any) ->
     assert _fallbacks(gk_redis) == 1
 
 
+def test_a_timeout_after_a_quiet_gap_starts_the_count_again(gk_redis: Any) -> None:
+    store = _live(gk_redis, _Client(_RedisTimeout("Timeout reading from socket")), outage_after=5.0)
+    with pytest.raises(gk_redis.RedisBusy):
+        asyncio.run(store.get("gk:session:x"))
+    store._timing_out_since -= 60.0
+    store._last_timeout -= 60.0
+    with pytest.raises(gk_redis.RedisBusy):
+        asyncio.run(store.get("gk:session:x"))
+    assert store.backend_name == "redis"
+    assert _fallbacks(gk_redis) == 0
+
+
 def test_an_answer_restarts_the_outage_clock(gk_redis: Any) -> None:
     client = _Client()
     store = _live(gk_redis, client, outage_after=5.0)
@@ -376,8 +388,29 @@ def test_only_forward_auth_has_a_budget(admission: Any) -> None:
     module, refusals = admission
     middleware = module.AdmissionMiddleware(_App(delay=0.2), max_in_flight=2, budget_seconds=0.05)
     assert _status(asyncio.run(_call(middleware, "/callback"))) == [200]
-    assert middleware.in_flight == 0
+    assert middleware.other_in_flight == 0
     assert refusals.counts == {}
+
+
+def test_stalled_sign_ins_cannot_take_the_slots_of_forward_auth(admission: Any) -> None:
+    module, refusals = admission
+
+    async def run() -> tuple[list[dict], list[dict], list[dict]]:
+        gate = asyncio.Event()
+        middleware = module.AdmissionMiddleware(_App(gate=gate), max_in_flight=1, budget_seconds=5.0)
+        stalled = asyncio.create_task(_call(middleware, "/callback"))
+        await asyncio.sleep(0)
+        another = await _call(middleware, "/callback")
+        check = asyncio.create_task(_call(middleware, "/auth"))
+        await asyncio.sleep(0)
+        gate.set()
+        return await stalled, another, await check
+
+    stalled, another, check = asyncio.run(run())
+    assert _status(stalled) == [200]
+    assert _status(another) == [503]
+    assert _status(check) == [200]
+    assert refusals.counts == {"in_flight": 1}
 
 
 def test_a_timeout_raised_by_the_app_is_not_the_budget(admission: Any) -> None:

@@ -46,8 +46,9 @@ class GatekeeperSettings(BaseSettings):
     | SIGNING_KEY_DIR           | PEM directory for FileKeyRing                |
     | KMS_KEY_ARN               | AWS KMS asymmetric key ARN (kms backend)     |
     | ADMIN_ROLE                | Realm role required to manage API keys       |
-    | GATEKEEPER_MAX_IN_FLIGHT  | Requests a process serves at once (32); more |
-    |                           | are refused with 503 and Retry-After         |
+    | GATEKEEPER_MAX_IN_FLIGHT  | /auth checks a process serves at once (32),  |
+    |                           | other requests in as many slots of their     |
+    |                           | own; more are refused with 503, Retry-After  |
     | GATEKEEPER_REQUEST_BUDGET_SECONDS | Time limit of a /auth check (2);     |
     |                           | past it the work stops, the answer is 503    |
     | REDIS_POOL_TIMEOUT_SECONDS | Wait for a free Redis connection (0.5)      |

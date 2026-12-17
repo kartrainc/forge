@@ -17,7 +17,8 @@ not an outage: a pool with no free connection, or an operation that times out
 less than ``outage_after`` seconds after the first timeout since Redis last
 answered, raises :class:`RedisBusy` (answered 503) and keeps the live store.
 Only a refused or lost connection, or timeouts that go on for ``outage_after``
-seconds with no answer between them, switch to the in-memory store.
+seconds with no answer and no gap of that long between them, switch to the
+in-memory store.
 
 Public API
 ----------
@@ -480,7 +481,8 @@ class ResilientRedis:
     outage_after:
         Seconds of timeouts with no answer between them, counted from the
         first, after which Redis is taken as down and the in-memory store
-        takes over.
+        takes over. A gap this long between two timeouts starts the count
+        again.
     """
 
     def __init__(
@@ -504,6 +506,7 @@ class ResilientRedis:
         }
         self._outage_after = outage_after
         self._timing_out_since: float | None = None
+        self._last_timeout = 0.0
         self._redis_client: redis.Redis | None = None
         self._memory = InMemoryStore()
         self._using_redis = False
@@ -618,8 +621,9 @@ class ResilientRedis:
         in-memory."""
         if isinstance(exc, redis.TimeoutError):
             now = time.monotonic()
-            if self._timing_out_since is None:
+            if self._timing_out_since is None or now - self._last_timeout >= self._outage_after:
                 self._timing_out_since = now
+            self._last_timeout = now
             if now - self._timing_out_since < self._outage_after:
                 raise RedisBusy("Redis operation timed out") from exc
         self._on_redis_failure(exc)

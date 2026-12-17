@@ -46,8 +46,10 @@ a full pool or a timed-out operation would sign every user out.
 ## Decision
 
 1. **Admission.** A pure ASGI middleware, outermost among the application's,
-   admits `GATEKEEPER_MAX_IN_FLIGHT` requests at once (default 32). The next
-   one gets 503 `{"code": "overloaded"}` with `Retry-After: 1` without
+   admits `GATEKEEPER_MAX_IN_FLIGHT` ForwardAuth checks at once (default 32),
+   and as many of the other requests in separate slots, so sign-ins waiting on
+   a stalled Keycloak cannot take the slots of `/auth`. The next one gets
+   503 `{"code": "overloaded"}` with `Retry-After: 1` without
    reaching the application. `/api/v1/live`, `/api/v1/ready` and `/metrics`
    are always admitted, so probes do not fail a busy process.
 2. **A time budget for ForwardAuth.** An admitted `/auth` runs under
@@ -74,12 +76,13 @@ a full pool or a timed-out operation would sign every user out.
      timeout it waited on), not by the text of the `ConnectionError`.
    - A timed-out operation raises `RedisBusy` for
      `REDIS_OUTAGE_AFTER_SECONDS` (5), counted from the first timeout since
-     Redis last answered; an answer starts the count again. A timeout after a
-     quiet period is the first one, so it never falls back on its own.
+     Redis last answered; an answer, or a gap of that long between two
+     timeouts, starts the count again. A single timeout never falls back on
+     its own.
    - `RedisBusy` keeps the live store and answers the same 503 through a
      generated exception handler.
    - A refused or lost connection, or timeouts that go on for
-     `REDIS_OUTAGE_AFTER_SECONDS` with no answer, switch to the in-memory store as before,
+     `REDIS_OUTAGE_AFTER_SECONDS` with no answer and no such gap, switch to the in-memory store as before,
      counted by `gatekeeper_redis_fallback_total`.
 5. **One counter.** `gatekeeper_overload_refusals_total{reason}`, with
    `reason` `in_flight`, `budget` or `redis_busy`.

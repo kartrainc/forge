@@ -6,7 +6,8 @@ a queue that keeps growing while Traefik has already given up. The liveness,
 readiness and metrics probes are always admitted. Only ``/auth`` has a budget:
 sign-in, sign-out and the API-key routes make Keycloak calls that must not be
 cut half way (an organization created without its member, a code exchanged
-but not stored), and they are few.
+but not stored), and they are few. They have their own ``max_in_flight``
+slots, so a stalled Keycloak cannot take the slots of ``/auth``.
 
 Pure ASGI, like the services' ``ContentSizeLimitMiddleware``: it adds no task
 per request, and it refuses only before the application has started its
@@ -50,22 +51,28 @@ class AdmissionMiddleware:
         self.budget_seconds = budget_seconds
         # One event loop per process: no lock needed.
         self.in_flight = 0
+        self.other_in_flight = 0
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http" or scope["path"] in EXEMPT_PATHS:
             await self.app(scope, receive, send)
             return
-        if self.in_flight >= self.max_in_flight:
+        budgeted = scope["path"] in BUDGETED_PATHS
+        if (self.in_flight if budgeted else self.other_in_flight) >= self.max_in_flight:
             OVERLOAD_REFUSALS.labels(reason="in_flight").inc()
             await send_overloaded(send)
             return
 
+        if not budgeted:
+            self.other_in_flight += 1
+            try:
+                await self.app(scope, receive, send)
+            finally:
+                self.other_in_flight -= 1
+            return
         self.in_flight += 1
         try:
-            if scope["path"] in BUDGETED_PATHS:
-                await self._within_budget(scope, receive, send)
-            else:
-                await self.app(scope, receive, send)
+            await self._within_budget(scope, receive, send)
         finally:
             self.in_flight -= 1
 

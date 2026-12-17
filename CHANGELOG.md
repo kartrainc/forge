@@ -7,16 +7,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Gatekeeper: overload protection
 
-- A process admits `GATEKEEPER_MAX_IN_FLIGHT` requests at once (32), and a ForwardAuth check (`/auth`) within
-  `GATEKEEPER_REQUEST_BUDGET_SECONDS` (2). Past either, the answer is 503 `{"code": "overloaded"}` with `Retry-After: 1` at once, instead of a queue the
+- A process admits `GATEKEEPER_MAX_IN_FLIGHT` ForwardAuth checks (`/auth`) at once (32), each within
+  `GATEKEEPER_REQUEST_BUDGET_SECONDS` (2), and as many of its other requests in separate slots. Past either, the answer is 503 `{"code": "overloaded"}` with `Retry-After: 1` at once, instead of a queue the
   caller has stopped waiting for. `/api/v1/live`, `/api/v1/ready` and `/metrics` are always admitted
   ([ADR-018](docs/architecture-decisions/ADR-018-overload-protection-for-the-gatekeeper.md)).
 - The Redis pool is bounded to `GATEKEEPER_MAX_IN_FLIGHT` + 4 connections a process, with timeouts:
   `REDIS_POOL_TIMEOUT_SECONDS` (0.5), `REDIS_SOCKET_TIMEOUT_SECONDS` (1), `REDIS_CONNECT_TIMEOUT_SECONDS` (0.5).
 - **Changed:** overload is not an outage. A full pool, or a timeout within `REDIS_OUTAGE_AFTER_SECONDS` (5) of the
   first one since Redis last answered, raises `RedisBusy` and answers the same 503; the live store and every session
-  stay. A refused or lost connection, or timeouts that go on that long with no answer, still switch to the in-memory
-  store.
+  stay. A refused or lost connection, or timeouts that go on that long with no answer and no gap that long between
+  them, still switch to the in-memory store.
 - New counter `gatekeeper_overload_refusals_total{reason}`: `in_flight`, `budget` or `redis_busy`.
 
 ### Gatekeeper: a rate-limit key port, and the 429's headers
