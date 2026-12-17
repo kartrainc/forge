@@ -8,7 +8,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -46,6 +46,16 @@ class GatekeeperSettings(BaseSettings):
     | SIGNING_KEY_DIR           | PEM directory for FileKeyRing                |
     | KMS_KEY_ARN               | AWS KMS asymmetric key ARN (kms backend)     |
     | ADMIN_ROLE                | Realm role required to manage API keys       |
+    | GATEKEEPER_MAX_IN_FLIGHT  | Applies twice: /auth checks a process serves |
+    |                           | at once (32), and as many other requests in  |
+    |                           | slots of their own; more get 503             |
+    | GATEKEEPER_AUTH_BUDGET_SECONDS | Time limit of a /auth check (2), longer |
+    |                           | than a Redis pool wait plus one operation    |
+    | REDIS_POOL_TIMEOUT_SECONDS | Wait for a free Redis connection (0.5)      |
+    | REDIS_SOCKET_TIMEOUT_SECONDS | Limit of one Redis operation (1)          |
+    | REDIS_CONNECT_TIMEOUT_SECONDS | Limit of opening a connection (0.5)      |
+    | REDIS_OUTAGE_AFTER_SECONDS | Timeouts going on this long with no answer  |
+    |                           | switch to the in-memory store (5)            |
     """
 
     model_config = SettingsConfigDict(
@@ -68,6 +78,28 @@ class GatekeeperSettings(BaseSettings):
 
     # Redis
     redis_url: str = "redis://redis:6379"
+    redis_pool_timeout_seconds: float = Field(default=0.5, gt=0)
+    redis_socket_timeout_seconds: float = Field(default=1.0, gt=0)
+    redis_connect_timeout_seconds: float = Field(default=0.5, gt=0)
+    redis_outage_after_seconds: float = Field(default=5.0, gt=0)
+
+    # Overload: a process admits this many /auth checks at once, each within
+    # its budget, and as many other requests in slots of their own; the rest
+    # are refused with 503 instead of queueing.
+    gatekeeper_max_in_flight: int = Field(default=32, ge=1)
+    gatekeeper_auth_budget_seconds: float = Field(default=2.0, gt=0)
+
+    @model_validator(mode="after")
+    def _budget_outlasts_a_redis_timeout(self) -> GatekeeperSettings:
+        # A shorter budget cuts /auth before Redis times out, and the outage
+        # rule never sees those timeouts.
+        redis_limit = self.redis_pool_timeout_seconds + self.redis_socket_timeout_seconds
+        if self.gatekeeper_auth_budget_seconds <= redis_limit:
+            raise ValueError(
+                "GATEKEEPER_AUTH_BUDGET_SECONDS must be longer than "
+                "REDIS_POOL_TIMEOUT_SECONDS + REDIS_SOCKET_TIMEOUT_SECONDS"
+            )
+        return self
 
     # Rate limiting
     default_rate_limit: int = 600  # requests per minute

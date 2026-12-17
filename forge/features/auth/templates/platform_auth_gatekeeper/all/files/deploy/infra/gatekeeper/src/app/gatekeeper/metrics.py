@@ -118,6 +118,23 @@ REDIS_RECONNECTIONS = Counter(
 )
 """Incremented by ``ResilientRedis``'s reconnect loop once per recovery."""
 
+# ── Overload ───────────────────────────────────────────────────────────────
+
+OVERLOAD_REFUSALS = Counter(
+    "gatekeeper_overload_refusals_total",
+    "Requests refused with 503 because the process was overloaded",
+    ["reason"],
+)
+"""
+Labels
+------
+reason : str
+    ``in_flight``: the process already served ``GATEKEEPER_MAX_IN_FLIGHT``
+    requests; ``budget``: the request ran past
+    ``GATEKEEPER_AUTH_BUDGET_SECONDS``; ``redis_busy``: no Redis answer in
+    time (:class:`app.gatekeeper.redis.RedisBusy`).
+"""
+
 # ── API-key management ─────────────────────────────────────────────────────
 
 APIKEY_OPERATIONS = Counter(

@@ -46,6 +46,22 @@ class _RedisError(Exception):
     pass
 
 
+class _RedisTimeout(_RedisError):
+    pass
+
+
+class _StubPool:
+    """Stands in for redis-py's BlockingConnectionPool: ``error`` is what
+    acquiring a connection raises."""
+
+    error: BaseException | None = None
+
+    async def get_connection(self, *args: Any, **kwargs: Any) -> object:
+        if self.error is not None:
+            raise self.error
+        return object()
+
+
 class _WatchError(Exception):
     pass
 
@@ -76,7 +92,8 @@ def _load_redis_module() -> types.ModuleType:
     aio = stubs["redis.asyncio"]
     aio.Redis = object  # type: ignore[attr-defined]
     aio.ConnectionError = _RedisError  # type: ignore[attr-defined]
-    aio.TimeoutError = _RedisError  # type: ignore[attr-defined]
+    aio.TimeoutError = _RedisTimeout  # type: ignore[attr-defined]
+    aio.BlockingConnectionPool = _StubPool  # type: ignore[attr-defined]
     aio.WatchError = _WatchError  # type: ignore[attr-defined]
     stubs["redis"].asyncio = aio  # type: ignore[attr-defined]
     stubs["app.gatekeeper.config"].get_settings = lambda: types.SimpleNamespace()  # type: ignore[attr-defined]

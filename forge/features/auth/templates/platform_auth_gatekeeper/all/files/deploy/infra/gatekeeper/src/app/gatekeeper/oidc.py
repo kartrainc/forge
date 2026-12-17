@@ -87,9 +87,10 @@ async def exchange_code(
     return resp.json()
 
 
-# NO @with_retry: refresh-token rotation makes this effectively single-use too —
-# a retry after a read-timeout can present an already-rotated (now-invalid)
-# refresh token. Don't retry non-idempotent token operations. (audit #10)
+# NO @with_retry: a refresh answers with a new refresh token. The generated
+# realm leaves revokeRefreshToken off, so the old one stays valid; a realm that
+# turns it on makes this single-use, and a retry after a read-timeout would
+# present a spent token. Don't retry token operations. (audit #10)
 async def refresh_tokens(
     tenant: str,
     refresh_token: str,

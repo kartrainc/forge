@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 from pathlib import Path
@@ -2154,3 +2155,147 @@ async def test_admin_api_and_realm_probe_stay_in_the_cluster(public_keycloak, mo
         async with AppLifecycle.lifespan(FastAPI()):
             pass
     assert probed == ["https://issuer.test"]
+
+
+# ── Overload ─────────────────────────────────────────────────────────────────
+
+
+async def test_a_busy_redis_answers_503_and_keeps_every_session(runtime):
+    """A timeout while Redis still answers is overload: /auth answers 503 with
+    Retry-After through the generated handler, and the live store stays."""
+    import redis.asyncio as redis_asyncio
+    from app.gatekeeper import redis as redis_module
+
+    r = runtime
+    store = redis_module.get_redis()
+    store._answered()
+    before = REGISTRY.get_sample_value(
+        "gatekeeper_overload_refusals_total", {"reason": "redis_busy"}
+    ) or 0.0
+
+    async def timed_out(*args, **kwargs):
+        raise redis_asyncio.TimeoutError("Timeout reading from socket")
+
+    client = _generated_handlers(r)
+    try:
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(r.redis, "get", timed_out)
+            busy = await client.get("/auth", headers=API)
+        after = await client.get("/auth", headers=API)
+    finally:
+        await client.aclose()
+    assert busy.status_code == 503
+    assert busy.headers["retry-after"] == "1"
+    assert busy.json() == {"code": "overloaded"}
+    assert "authorization" not in busy.headers
+    assert store.backend_name == "redis"
+    assert REGISTRY.get_sample_value(
+        "gatekeeper_overload_refusals_total", {"reason": "redis_busy"}
+    ) == before + 1
+    assert after.status_code == 200
+
+
+async def test_admission_runs_first_with_the_configured_limits(runtime, monkeypatch):
+    from app.core.config import settings
+    from app.main import _configure_middleware
+    from app.middleware.admission import AdmissionMiddleware
+
+    monkeypatch.setattr(runtime.cfg, "gatekeeper_max_in_flight", 7)
+    monkeypatch.setattr(runtime.cfg, "gatekeeper_auth_budget_seconds", 1.5)
+    app = FastAPI()
+    _configure_middleware(app, settings)
+    outermost = app.user_middleware[0]
+    assert outermost.cls is AdmissionMiddleware
+    assert outermost.kwargs == {"max_in_flight": 7, "budget_seconds": 1.5}
+
+
+async def test_a_full_process_refuses_auth_but_not_its_probes(runtime):
+    """The generated routes behind the middleware, both slot sets full: /auth
+    and the other routes are refused at once; the liveness probe and
+    /auth/jwks, the shipped charts' probe, still answer."""
+    from app.middleware.admission import AdmissionMiddleware
+
+    r = runtime
+    admission = AdmissionMiddleware(r.app, max_in_flight=1, budget_seconds=5.0)
+    admission.in_flight = admission.other_in_flight = 1
+    client = httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=admission), base_url="http://app.localhost"
+    )
+    client.cookies = r.client.cookies
+    try:
+        refused = await client.get("/auth", headers=API)
+        other = await client.get("/auth/session")
+        live = await client.get("/api/v1/live")
+        jwks = await client.get("/auth/jwks")
+    finally:
+        await client.aclose()
+    assert refused.status_code == 503
+    assert refused.headers["retry-after"] == "1"
+    assert other.status_code == 503
+    assert live.status_code == 200
+    assert jwks.status_code == 200
+
+
+async def test_a_slow_auth_past_its_budget_answers_503_through_the_whole_stack(runtime, monkeypatch):
+    """The budget's cancellation crosses the generated middleware stack: /auth
+    answers 503 with reason=budget, and its slot is free for the next one."""
+    from app.core.config import settings
+    from app.main import _configure_middleware
+
+    r = runtime
+    monkeypatch.setattr(r.cfg, "gatekeeper_max_in_flight", 1)
+    monkeypatch.setattr(r.cfg, "gatekeeper_auth_budget_seconds", 0.2)
+    _configure_middleware(r.app, settings)
+    before = REGISTRY.get_sample_value(
+        "gatekeeper_overload_refusals_total", {"reason": "budget"}
+    ) or 0.0
+    get = r.redis.get
+
+    async def slow(*args, **kwargs):
+        await asyncio.sleep(5)
+        return await get(*args, **kwargs)
+
+    client = _generated_handlers(r)
+    try:
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(r.redis, "get", slow)
+            late = await client.get("/auth", headers=API)
+        after = await client.get("/auth", headers=API)
+    finally:
+        await client.aclose()
+    assert late.status_code == 503
+    assert late.json() == {"code": "overloaded"}
+    assert REGISTRY.get_sample_value(
+        "gatekeeper_overload_refusals_total", {"reason": "budget"}
+    ) == before + 1
+    assert after.status_code == 200
+
+
+def test_a_budget_shorter_than_a_redis_timeout_is_refused():
+    """A budget that cuts /auth before Redis times out would hide those
+    timeouts from the outage rule."""
+    with pytest.raises(ValueError, match="GATEKEEPER_AUTH_BUDGET_SECONDS"):
+        config.GatekeeperSettings(
+            gatekeeper_client_secret="contract-only-secret",
+            redis_pool_timeout_seconds=0.5,
+            redis_socket_timeout_seconds=1.0,
+            gatekeeper_auth_budget_seconds=1.5,
+        )
+
+
+async def test_a_key_function_that_finds_redis_busy_answers_503(runtime, rate_limit_key):
+    """A project's key function that reads Redis: overload stays a 503, not
+    the 500 of a failed key function."""
+    from app.gatekeeper.redis import RedisBusy
+
+    async def busy(subject):
+        raise RedisBusy("no free Redis connection")
+
+    rate_limit_key(busy)
+    client = _generated_handlers(runtime)
+    try:
+        response = await client.get("/auth", headers=API)
+    finally:
+        await client.aclose()
+    assert response.status_code == 503
+    assert response.json() == {"code": "overloaded"}

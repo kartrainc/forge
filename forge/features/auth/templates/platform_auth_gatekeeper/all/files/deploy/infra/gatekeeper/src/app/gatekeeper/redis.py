@@ -12,6 +12,14 @@ Each switch to the in-memory store increments
 first failed operation on any path, the rate limiter's pipeline included);
 each recovery increments ``gatekeeper_redis_reconnections_total``.
 
+The connection pool is bounded and every operation has a timeout. Overload is
+not an outage: a pool with no free connection, or an operation that times out
+less than ``outage_after`` seconds after the first timeout since Redis last
+answered, raises :class:`RedisBusy` (answered 503) and keeps the live store.
+Only a refused or lost connection, or timeouts that go on for ``outage_after``
+seconds with no answer and no gap of that long between them, switch to the
+in-memory store.
+
 Public API
 ----------
 :func:`init_redis`  — call once at startup (ASGI lifespan).
@@ -44,6 +52,44 @@ _RECONNECT_ERRORS = (
     ConnectionRefusedError,
     OSError,
 )
+
+
+class RedisBusy(Exception):
+    """Redis is reachable but this process cannot get an answer in time: no
+    free pooled connection, or a timed-out operation. The request is refused
+    (503) instead of switching every session to the in-memory store."""
+
+
+class _BoundedPool(redis.BlockingConnectionPool):
+    """A pool whose exhaustion raises :class:`RedisBusy`, not the
+    ``ConnectionError`` that would read as an outage."""
+
+    async def get_connection(self, *args: Any, **kwargs: Any) -> Any:
+        try:
+            return await super().get_connection(*args, **kwargs)
+        except redis.ConnectionError as exc:
+            if isinstance(exc.__cause__, TimeoutError):
+                raise RedisBusy("no free Redis connection") from exc
+            raise
+
+
+def _open_client(
+    url: str,
+    *,
+    max_connections: int,
+    pool_timeout: float,
+    socket_timeout: float,
+    connect_timeout: float,
+) -> Any:
+    pool = _BoundedPool.from_url(
+        url,
+        max_connections=max_connections,
+        timeout=pool_timeout,
+        socket_timeout=socket_timeout,
+        socket_connect_timeout=connect_timeout,
+        decode_responses=True,
+    )
+    return redis.Redis.from_pool(pool)
 
 
 # ╔═══════════════════════════════════════════════════════════════════════════╗
@@ -381,14 +427,16 @@ class ResilientPipeline:
     async def execute(self) -> list[Any]:
         if self._redis_pipe is not None:
             try:
-                return await self._redis_pipe.execute()
+                result = await self._redis_pipe.execute()
             except _RECONNECT_ERRORS as exc:
-                self._manager._on_redis_failure(exc)
+                self._manager._on_redis_error(exc)
                 # Replay queued commands on the in-memory store.
                 mem_pipe = self._manager._memory.pipeline()
                 for cmd, args in self._commands:
                     getattr(mem_pipe, cmd)(*args)
                 return await mem_pipe.execute()
+            self._manager._answered()
+            return result
 
         if self._memory_pipe is not None:
             return await self._memory_pipe.execute()
@@ -425,6 +473,16 @@ class ResilientRedis:
         Initial retry delay in seconds (default ``1``).
     max_delay:
         Retry delay cap in seconds (default ``60``).
+    max_connections, pool_timeout:
+        The pool's size, and how long an operation waits for a free
+        connection before :class:`RedisBusy`.
+    socket_timeout, connect_timeout:
+        Limits of one operation and of opening a connection.
+    outage_after:
+        Seconds of timeouts with no answer between them, counted from the
+        first, after which Redis is taken as down and the in-memory store
+        takes over. A gap this long between two timeouts starts the count
+        again.
     """
 
     def __init__(
@@ -433,8 +491,22 @@ class ResilientRedis:
         *,
         base_delay: float = 1.0,
         max_delay: float = 60.0,
+        max_connections: int = 36,
+        pool_timeout: float = 0.5,
+        socket_timeout: float = 1.0,
+        connect_timeout: float = 0.5,
+        outage_after: float = 5.0,
     ) -> None:
         self._redis_url = redis_url
+        self._client_options = {
+            "max_connections": max_connections,
+            "pool_timeout": pool_timeout,
+            "socket_timeout": socket_timeout,
+            "connect_timeout": connect_timeout,
+        }
+        self._outage_after = outage_after
+        self._timing_out_since: float | None = None
+        self._last_timeout = 0.0
         self._redis_client: redis.Redis | None = None
         self._memory = InMemoryStore()
         self._using_redis = False
@@ -466,10 +538,11 @@ class ResilientRedis:
         store and starts the background reconnect loop.
         """
         try:
-            self._redis_client = redis.from_url(self._redis_url, decode_responses=True)
+            self._redis_client = _open_client(self._redis_url, **self._client_options)
             await self._redis_client.ping()  # type: ignore[misc]  # ty:ignore[invalid-await]
             self._using_redis = True
             self._attempt = 0
+            self._answered()
             logger.info(
                 "Redis connection established at %s", redact_url(self._redis_url)
             )
@@ -522,20 +595,38 @@ class ResilientRedis:
                 break
             try:
                 if self._redis_client is None:
-                    self._redis_client = redis.from_url(
-                        self._redis_url, decode_responses=True
+                    self._redis_client = _open_client(
+                        self._redis_url, **self._client_options
                     )
                 await self._redis_client.ping()  # type: ignore[misc]  # ty:ignore[invalid-await]
                 self._using_redis = True
                 self._attempt = 0
+                self._answered()
                 REDIS_RECONNECTIONS.inc()
                 logger.info("Redis reconnected successfully.")
                 return
-            except _RECONNECT_ERRORS as exc:
+            except (*_RECONNECT_ERRORS, RedisBusy) as exc:
                 self._attempt += 1
                 logger.warning(
                     "Redis reconnect attempt %d failed: %s", self._attempt, exc
                 )
+
+    def _answered(self) -> None:
+        self._timing_out_since = None
+
+    def _on_redis_error(self, exc: Exception) -> None:
+        """A timeout while Redis still answers is overload: raise
+        :class:`RedisBusy`. Anything else, or timeouts that go on for
+        ``outage_after`` seconds with no answer, is an outage: switch to
+        in-memory."""
+        if isinstance(exc, redis.TimeoutError):
+            now = time.monotonic()
+            if self._timing_out_since is None or now - self._last_timeout >= self._outage_after:
+                self._timing_out_since = now
+            self._last_timeout = now
+            if now - self._timing_out_since < self._outage_after:
+                raise RedisBusy("Redis operation timed out") from exc
+        self._on_redis_failure(exc)
 
     def _on_redis_failure(self, exc: Exception) -> None:
         """Switch to in-memory and trigger reconnection.
@@ -558,9 +649,12 @@ class ResilientRedis:
         """Try *op* on Redis; fall back to in-memory on connection error."""
         if self._using_redis:
             try:
-                return await getattr(self._redis_client, op)(*args, **kwargs)
+                result = await getattr(self._redis_client, op)(*args, **kwargs)
             except _RECONNECT_ERRORS as exc:
-                self._on_redis_failure(exc)
+                self._on_redis_error(exc)
+            else:
+                self._answered()
+                return result
         return await getattr(self._memory, op)(*args, **kwargs)
 
     async def get(self, key: str) -> str | None:
@@ -624,11 +718,13 @@ class ResilientRedis:
                             return 0
                         pipe.multi()
                         pipe.delete(key)
-                        return int((await pipe.execute())[0])
+                        deleted = int((await pipe.execute())[0])
+                        self._answered()
+                        return deleted
                     except redis.WatchError:
                         return 0
             except _RECONNECT_ERRORS as exc:
-                self._on_redis_failure(exc)
+                self._on_redis_error(exc)
         return await self._memory.delete_if_equals(key, value)
 
     async def incr(self, key: str) -> int:
@@ -676,7 +772,16 @@ async def init_redis() -> ResilientRedis:
 
     cfg = get_settings()
     logger.info("Initialising Redis connection to %s …", redact_url(cfg.redis_url))
-    _client = ResilientRedis(cfg.redis_url)
+    _client = ResilientRedis(
+        cfg.redis_url,
+        # One connection at a time per admitted request, in both slot sets
+        # (/auth and the rest), plus reconnects and probes.
+        max_connections=2 * cfg.gatekeeper_max_in_flight + 4,
+        pool_timeout=cfg.redis_pool_timeout_seconds,
+        socket_timeout=cfg.redis_socket_timeout_seconds,
+        connect_timeout=cfg.redis_connect_timeout_seconds,
+        outage_after=cfg.redis_outage_after_seconds,
+    )
     await _client.connect()
     return _client
 

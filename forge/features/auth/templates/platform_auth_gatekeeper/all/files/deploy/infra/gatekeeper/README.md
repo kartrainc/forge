@@ -76,6 +76,32 @@ set_rate_limit_key(per_user)
   not a valid `RateLimitKey`, is a 500, never an admission.
 - `set_rate_limit_key(None)` restores the default, `tenant_key`.
 
+## Overload
+
+A process admits `GATEKEEPER_MAX_IN_FLIGHT` ForwardAuth checks (`/auth`) at
+once (32), each within `GATEKEEPER_AUTH_BUDGET_SECONDS` (2). Its other
+requests have as many slots of their own and no budget: their Keycloak calls
+must finish, and a stalled Keycloak cannot take the slots of `/auth`. A request past
+either limit gets 503
+`{"code": "overloaded"}` with `Retry-After: 1` at once, instead of waiting in a
+queue the caller has stopped waiting for; ForwardAuth passes it to the client.
+`/api/v1/live`, `/api/v1/ready`, `/metrics` and `/auth/jwks` (the charts' and
+compose file's probe) are always admitted. The budget must be longer than
+`REDIS_POOL_TIMEOUT_SECONDS + REDIS_SOCKET_TIMEOUT_SECONDS`. Size the
+limit to what a process serves in the latency you accept: its requests a
+second times the seconds a request may wait.
+
+Redis takes at most 2 × `GATEKEEPER_MAX_IN_FLIGHT` + 4 connections a process,
+one at a time per admitted request in both slot sets.
+An operation waits `REDIS_POOL_TIMEOUT_SECONDS` (0.5) for a free one and takes
+at most `REDIS_SOCKET_TIMEOUT_SECONDS` (1); opening a connection,
+`REDIS_CONNECT_TIMEOUT_SECONDS` (0.5). Overload is not an outage: a full pool,
+or a timeout within `REDIS_OUTAGE_AFTER_SECONDS` (5) of the first one since
+Redis last answered, answers 503 the same way and keeps every session. A
+refused or lost connection, or timeouts that go on that long with no answer
+and no gap that long between them, switch to the in-memory store as before. `gatekeeper_overload_refusals_total{reason}` counts the 503s:
+`in_flight`, `budget` or `redis_busy`.
+
 ## Development
 
 ```bash
