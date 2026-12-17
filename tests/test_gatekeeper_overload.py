@@ -159,6 +159,23 @@ def test_an_answer_restarts_the_outage_clock(gk_redis: Any) -> None:
     assert _fallbacks(gk_redis) == 0
 
 
+def test_a_busy_reconnect_ping_is_a_failed_attempt_not_the_end_of_the_loop(gk_redis: Any) -> None:
+    class _BusyThenUp:
+        pings = 0
+
+        async def ping(self) -> bool:
+            self.pings += 1
+            if self.pings == 1:
+                raise gk_redis.RedisBusy("no free Redis connection")
+            return True
+
+    store = gk_redis.ResilientRedis("redis://unused", base_delay=0.0)
+    store._redis_client = client = _BusyThenUp()
+    asyncio.run(store._reconnect_loop())
+    assert client.pings == 2
+    assert store.backend_name == "redis"
+
+
 def test_a_lost_connection_still_switches_to_memory(gk_redis: Any) -> None:
     store = _live(gk_redis, _Client(_RedisError("connection reset")))
     assert asyncio.run(store.get("gk:session:x")) is None
@@ -209,7 +226,7 @@ def test_the_pool_takes_its_size_and_timeouts_from_the_settings(
     client = asyncio.run(gk_redis.init_redis())
     assert opened == {
         "url": "redis://cache:6379",
-        "max_connections": 24,
+        "max_connections": 44,
         "pool_timeout": 0.25,
         "socket_timeout": 0.75,
         "connect_timeout": 0.3,
@@ -342,11 +359,11 @@ def test_past_the_limit_the_answer_is_503_at_once_and_the_app_is_not_called(
     assert refusals.counts == {"in_flight": 1}
 
 
-@pytest.mark.parametrize("path", ["/api/v1/live", "/api/v1/ready", "/metrics"])
+@pytest.mark.parametrize("path", ["/api/v1/live", "/api/v1/ready", "/metrics", "/auth/jwks"])
 def test_probes_are_admitted_when_the_process_is_full(admission: Any, path: str) -> None:
     module, refusals = admission
     middleware = module.AdmissionMiddleware(_App(), max_in_flight=1, budget_seconds=1.0)
-    middleware.in_flight = 1
+    middleware.in_flight = middleware.other_in_flight = 1
     assert _status(asyncio.run(_call(middleware, path))) == [200]
     assert refusals.counts == {}
 

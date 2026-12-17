@@ -50,24 +50,37 @@ a full pool or a timed-out operation would sign every user out.
    and as many of the other requests in separate slots, so sign-ins waiting on
    a stalled Keycloak cannot take the slots of `/auth`. The next one gets
    503 `{"code": "overloaded"}` with `Retry-After: 1` without
-   reaching the application. `/api/v1/live`, `/api/v1/ready` and `/metrics`
-   are always admitted, so probes do not fail a busy process.
+   reaching the application. `/api/v1/live`, `/api/v1/ready`, `/metrics` and
+   `/auth/jwks` are always admitted, so probes do not fail a busy process:
+   `/auth/jwks` is the probe of the shipped charts and compose file, and the
+   backends' key source; it serves the in-memory key set and touches no
+   Redis.
 2. **A time budget for ForwardAuth.** An admitted `/auth` runs under
-   `asyncio.timeout(GATEKEEPER_REQUEST_BUDGET_SECONDS)` (default 2). Past it
+   `asyncio.timeout(GATEKEEPER_AUTH_BUDGET_SECONDS)` (default 2). Past it
    the work stops at its next await and the answer is the same 503, unless an
    answer has started; a `TimeoutError` the application raises itself is not
-   the budget and propagates.
+   the budget and propagates. A budget that runs out after the answer has
+   started ends the request with an incomplete answer, which Traefik turns
+   into a 500 (counted as `budget`); `/auth` answers in one piece at its end,
+   so this is rare.
+   - The budget must be longer than `REDIS_POOL_TIMEOUT_SECONDS +
+     REDIS_SOCKET_TIMEOUT_SECONDS`, or it cuts `/auth` before Redis times out
+     and the outage rule (4) never sees those timeouts; the settings refuse a
+     shorter one.
    - Only `/auth`: it is the traffic Traefik abandons. Sign-in, sign-out and
      the API-key routes make Keycloak calls that must not be cut half way (an
      organization created without its member, a code exchanged but not
-     stored), and they are few; they still count towards the limit.
+     stored), and they are few; they count towards their own slots.
    - A token refresh inside `/auth` cut after Keycloak answered and before the
      session is stored repeats on the next request with the same refresh
-     token: the generated realm does not revoke refresh tokens on use
-     (Keycloak's default).
+     token, because the generated realm leaves `revokeRefreshToken` off
+     (Keycloak's default). This depends on that setting: a project that turns
+     revocation on makes every refresh single-use, and a refresh the budget
+     cuts signs that user out.
 3. **A bounded Redis pool with timeouts.** A `BlockingConnectionPool` of
-   `GATEKEEPER_MAX_IN_FLIGHT + 4` connections (a request uses at most one at a
-   time; four for reconnects and probes), a wait of
+   `2 × GATEKEEPER_MAX_IN_FLIGHT + 4` connections (a request uses at most one
+   at a time, in both slot sets, so `/auth` never waits on the other routes'
+   connections; four for reconnects and probes), a wait of
    `REDIS_POOL_TIMEOUT_SECONDS` (0.5) for a free one, and
    `REDIS_SOCKET_TIMEOUT_SECONDS` (1) and `REDIS_CONNECT_TIMEOUT_SECONDS`
    (0.5).
@@ -118,7 +131,9 @@ has started its answer, so it cannot send a second one.
 - A process keeps serving its capacity past it; demand above it is refused,
   not queued. This does not make a request cheaper: what one costs is a
   separate change.
-- At most `GATEKEEPER_MAX_IN_FLIGHT + 4` Redis connections a process.
+- At most `2 × GATEKEEPER_MAX_IN_FLIGHT + 4` Redis connections a process.
+- The template requires redis-py 8.1.0 or later: `Redis.from_pool`, and a
+  blocking pool that chains the timeout it waited on.
 - A Redis that answers slowly no longer signs users out; one that stops
   answering for `REDIS_OUTAGE_AFTER_SECONDS` still falls back as before.
 - A refused request writes no access log line; the counter records it.

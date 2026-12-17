@@ -63,7 +63,7 @@ def _configure_middleware(app: FastAPI, cfg: Settings) -> None:
     app.add_middleware(
         AdmissionMiddleware,
         max_in_flight=gk.gatekeeper_max_in_flight,
-        budget_seconds=gk.gatekeeper_request_budget_seconds,
+        budget_seconds=gk.gatekeeper_auth_budget_seconds,
     )
 
 

@@ -131,7 +131,7 @@ Labels
 reason : str
     ``in_flight``: the process already served ``GATEKEEPER_MAX_IN_FLIGHT``
     requests; ``budget``: the request ran past
-    ``GATEKEEPER_REQUEST_BUDGET_SECONDS``; ``redis_busy``: no Redis answer in
+    ``GATEKEEPER_AUTH_BUDGET_SECONDS``; ``redis_busy``: no Redis answer in
     time (:class:`app.gatekeeper.redis.RedisBusy`).
 """
 

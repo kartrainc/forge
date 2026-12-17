@@ -3,7 +3,9 @@
 Past ``max_in_flight`` requests at once, or past the time budget of a
 ForwardAuth check, the answer is 503 with ``Retry-After`` at once, instead of
 a queue that keeps growing while Traefik has already given up. The liveness,
-readiness and metrics probes are always admitted. Only ``/auth`` has a budget:
+readiness and metrics probes, and ``/auth/jwks`` (the shipped charts' and
+compose file's probe, and the backends' key source; it serves the in-memory
+key set), are always admitted. Only ``/auth`` has a budget:
 sign-in, sign-out and the API-key routes make Keycloak calls that must not be
 cut half way (an organization created without its member, a code exchanged
 but not stored), and they are few. They have their own ``max_in_flight``
@@ -23,7 +25,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.gatekeeper.metrics import OVERLOAD_REFUSALS
 
-EXEMPT_PATHS = frozenset({"/api/v1/live", "/api/v1/ready", "/metrics"})
+EXEMPT_PATHS = frozenset({"/api/v1/live", "/api/v1/ready", "/metrics", "/auth/jwks"})
 BUDGETED_PATHS = frozenset({"/auth"})
 RETRY_AFTER_SECONDS = 1
 OVERLOADED_BODY = json.dumps({"code": "overloaded"}).encode()

@@ -90,6 +90,10 @@ class _Pipeline:
         return results
 
 
+class _RedisBusy(Exception):
+    pass
+
+
 @pytest.fixture
 def limiter() -> Any:
     holder = types.SimpleNamespace(redis=_Redis())
@@ -101,6 +105,7 @@ def limiter() -> Any:
     }
     stubs["fastapi"].HTTPException = _HTTPException  # type: ignore[attr-defined]
     stubs["app.gatekeeper.redis"].get_redis = lambda: holder.redis  # type: ignore[attr-defined]
+    stubs["app.gatekeeper.redis"].RedisBusy = _RedisBusy  # type: ignore[attr-defined]
     saved = {name: sys.modules.get(name) for name in stubs}
     sys.modules.update(stubs)
     try:
@@ -219,6 +224,15 @@ def test_an_identity_error_passes_through_with_its_name(limiter: Any) -> None:
     with pytest.raises(limiter.RateLimitIdentityError) as caught:
         asyncio.run(limiter.resolve_rate_limit_key(_subject(limiter)))
     assert caught.value.name == "user"
+
+
+def test_a_busy_redis_passes_through_as_overload_not_a_key_error(limiter: Any) -> None:
+    def busy(subject: Any) -> Any:
+        raise _RedisBusy("no free Redis connection")
+
+    limiter.set_rate_limit_key(busy)
+    with pytest.raises(_RedisBusy):
+        asyncio.run(limiter.resolve_rate_limit_key(_subject(limiter)))
 
 
 def _limit_bypassed(limiter: Any) -> Any:

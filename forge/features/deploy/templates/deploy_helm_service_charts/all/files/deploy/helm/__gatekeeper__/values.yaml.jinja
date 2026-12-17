@@ -124,6 +124,14 @@ configMap:
     SERVICE_REGISTRY_PATH: "/run/secrets/gatekeeper-service-registry/service_registry.yaml"
     SVC_AUTH_BACKEND: "preshared"
     DEFAULT_RATE_LIMIT: "600"
+    # Overload (ADR-018), the defaults. 32 /auth checks at once, and as many other requests, were measured at the 500m
+    # CPU limit above; size them to what a process serves in the latency you accept.
+    # GATEKEEPER_MAX_IN_FLIGHT: "32"
+    # GATEKEEPER_AUTH_BUDGET_SECONDS: "2"
+    # REDIS_POOL_TIMEOUT_SECONDS: "0.5"
+    # REDIS_SOCKET_TIMEOUT_SECONDS: "1"
+    # REDIS_CONNECT_TIMEOUT_SECONDS: "0.5"
+    # REDIS_OUTAGE_AFTER_SECONDS: "5"
 
 # Credentials -> Secret {{ service.name }}-secret. Dev placeholders: replace them per environment, or disable this and
 # enable externalSecret.

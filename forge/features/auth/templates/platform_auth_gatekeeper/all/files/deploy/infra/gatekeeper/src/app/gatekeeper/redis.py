@@ -605,7 +605,7 @@ class ResilientRedis:
                 REDIS_RECONNECTIONS.inc()
                 logger.info("Redis reconnected successfully.")
                 return
-            except _RECONNECT_ERRORS as exc:
+            except (*_RECONNECT_ERRORS, RedisBusy) as exc:
                 self._attempt += 1
                 logger.warning(
                     "Redis reconnect attempt %d failed: %s", self._attempt, exc
@@ -718,7 +718,9 @@ class ResilientRedis:
                             return 0
                         pipe.multi()
                         pipe.delete(key)
-                        return int((await pipe.execute())[0])
+                        deleted = int((await pipe.execute())[0])
+                        self._answered()
+                        return deleted
                     except redis.WatchError:
                         return 0
             except _RECONNECT_ERRORS as exc:
@@ -772,8 +774,9 @@ async def init_redis() -> ResilientRedis:
     logger.info("Initialising Redis connection to %s …", redact_url(cfg.redis_url))
     _client = ResilientRedis(
         cfg.redis_url,
-        # One connection per admitted request at most, plus reconnects and probes.
-        max_connections=cfg.gatekeeper_max_in_flight + 4,
+        # One connection at a time per admitted request, in both slot sets
+        # (/auth and the rest), plus reconnects and probes.
+        max_connections=2 * cfg.gatekeeper_max_in_flight + 4,
         pool_timeout=cfg.redis_pool_timeout_seconds,
         socket_timeout=cfg.redis_socket_timeout_seconds,
         connect_timeout=cfg.redis_connect_timeout_seconds,

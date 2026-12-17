@@ -78,7 +78,7 @@ def global_exception_handler(request: Request, exc: Exception) -> JSONResponse:
     )
 
 
-def redis_busy_handler(request: Request, exc: Exception) -> Response:
+async def redis_busy_handler(request: Request, exc: Exception) -> Response:
     """No Redis answer in time (``RedisBusy``): overload, not an error to log
     per request. 503 with ``Retry-After``, counted by reason."""
     from app.gatekeeper.metrics import OVERLOAD_REFUSALS
