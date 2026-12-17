@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 from pathlib import Path
@@ -2228,3 +2229,38 @@ async def test_a_full_process_refuses_auth_but_not_its_probes(runtime):
     assert refused.status_code == 503
     assert refused.headers["retry-after"] == "1"
     assert live.status_code == 200
+
+
+async def test_a_slow_auth_past_its_budget_answers_503_through_the_whole_stack(runtime, monkeypatch):
+    """The budget's cancellation crosses the generated middleware stack: /auth
+    answers 503 with reason=budget, and its slot is free for the next one."""
+    from app.core.config import settings
+    from app.main import _configure_middleware
+
+    r = runtime
+    monkeypatch.setattr(r.cfg, "gatekeeper_max_in_flight", 1)
+    monkeypatch.setattr(r.cfg, "gatekeeper_request_budget_seconds", 0.2)
+    _configure_middleware(r.app, settings)
+    before = REGISTRY.get_sample_value(
+        "gatekeeper_overload_refusals_total", {"reason": "budget"}
+    ) or 0.0
+    get = r.redis.get
+
+    async def slow(*args, **kwargs):
+        await asyncio.sleep(5)
+        return await get(*args, **kwargs)
+
+    client = _generated_handlers(r)
+    try:
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(r.redis, "get", slow)
+            late = await client.get("/auth", headers=API)
+        after = await client.get("/auth", headers=API)
+    finally:
+        await client.aclose()
+    assert late.status_code == 503
+    assert late.json() == {"code": "overloaded"}
+    assert REGISTRY.get_sample_value(
+        "gatekeeper_overload_refusals_total", {"reason": "budget"}
+    ) == before + 1
+    assert after.status_code == 200

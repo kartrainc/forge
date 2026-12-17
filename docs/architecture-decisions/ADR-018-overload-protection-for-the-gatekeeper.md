@@ -50,10 +50,19 @@ a full pool or a timed-out operation would sign every user out.
    one gets 503 `{"code": "overloaded"}` with `Retry-After: 1` without
    reaching the application. `/api/v1/live`, `/api/v1/ready` and `/metrics`
    are always admitted, so probes do not fail a busy process.
-2. **A time budget.** Each admitted request runs under
+2. **A time budget for ForwardAuth.** An admitted `/auth` runs under
    `asyncio.timeout(GATEKEEPER_REQUEST_BUDGET_SECONDS)` (default 2). Past it
    the work stops at its next await and the answer is the same 503, unless an
-   answer has started.
+   answer has started; a `TimeoutError` the application raises itself is not
+   the budget and propagates.
+   - Only `/auth`: it is the traffic Traefik abandons. Sign-in, sign-out and
+     the API-key routes make Keycloak calls that must not be cut half way (an
+     organization created without its member, a code exchanged but not
+     stored), and they are few; they still count towards the limit.
+   - A token refresh inside `/auth` cut after Keycloak answered and before the
+     session is stored repeats on the next request with the same refresh
+     token: the generated realm does not revoke refresh tokens on use
+     (Keycloak's default).
 3. **A bounded Redis pool with timeouts.** A `BlockingConnectionPool` of
    `GATEKEEPER_MAX_IN_FLIGHT + 4` connections (a request uses at most one at a
    time; four for reconnects and probes), a wait of
@@ -63,12 +72,14 @@ a full pool or a timed-out operation would sign every user out.
 4. **Overload is not an outage.**
    - A full pool raises `RedisBusy`, by its own type (the pool translates the
      timeout it waited on), not by the text of the `ConnectionError`.
-   - A timed-out operation raises `RedisBusy` while Redis has answered within
-     `REDIS_OUTAGE_AFTER_SECONDS` (5).
+   - A timed-out operation raises `RedisBusy` for
+     `REDIS_OUTAGE_AFTER_SECONDS` (5), counted from the first timeout since
+     Redis last answered; an answer starts the count again. A timeout after a
+     quiet period is the first one, so it never falls back on its own.
    - `RedisBusy` keeps the live store and answers the same 503 through a
      generated exception handler.
-   - A refused or lost connection, or timeouts with no answer for
-     `REDIS_OUTAGE_AFTER_SECONDS`, switch to the in-memory store as before,
+   - A refused or lost connection, or timeouts that go on for
+     `REDIS_OUTAGE_AFTER_SECONDS` with no answer, switch to the in-memory store as before,
      counted by `gatekeeper_redis_fallback_total`.
 5. **One counter.** `gatekeeper_overload_refusals_total{reason}`, with
    `reason` `in_flight`, `budget` or `redis_busy`.

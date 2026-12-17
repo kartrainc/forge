@@ -14,10 +14,10 @@ each recovery increments ``gatekeeper_redis_reconnections_total``.
 
 The connection pool is bounded and every operation has a timeout. Overload is
 not an outage: a pool with no free connection, or an operation that times out
-while Redis has answered within ``outage_after`` seconds, raises
-:class:`RedisBusy` (answered 503) and keeps the live store. Only a refused or
-lost connection, or timeouts with no answer for ``outage_after`` seconds,
-switch to the in-memory store.
+less than ``outage_after`` seconds after the first timeout since Redis last
+answered, raises :class:`RedisBusy` (answered 503) and keeps the live store.
+Only a refused or lost connection, or timeouts that go on for ``outage_after``
+seconds with no answer between them, switch to the in-memory store.
 
 Public API
 ----------
@@ -478,8 +478,9 @@ class ResilientRedis:
     socket_timeout, connect_timeout:
         Limits of one operation and of opening a connection.
     outage_after:
-        Seconds of timeouts without any answer after which Redis is taken
-        as down and the in-memory store takes over.
+        Seconds of timeouts with no answer between them, counted from the
+        first, after which Redis is taken as down and the in-memory store
+        takes over.
     """
 
     def __init__(
@@ -502,7 +503,7 @@ class ResilientRedis:
             "connect_timeout": connect_timeout,
         }
         self._outage_after = outage_after
-        self._last_answer = time.monotonic()
+        self._timing_out_since: float | None = None
         self._redis_client: redis.Redis | None = None
         self._memory = InMemoryStore()
         self._using_redis = False
@@ -608,17 +609,19 @@ class ResilientRedis:
                 )
 
     def _answered(self) -> None:
-        self._last_answer = time.monotonic()
+        self._timing_out_since = None
 
     def _on_redis_error(self, exc: Exception) -> None:
         """A timeout while Redis still answers is overload: raise
-        :class:`RedisBusy`. Anything else, or timeouts with no answer for
-        ``outage_after`` seconds, is an outage: switch to in-memory."""
-        if (
-            isinstance(exc, redis.TimeoutError)
-            and time.monotonic() - self._last_answer < self._outage_after
-        ):
-            raise RedisBusy("Redis operation timed out") from exc
+        :class:`RedisBusy`. Anything else, or timeouts that go on for
+        ``outage_after`` seconds with no answer, is an outage: switch to
+        in-memory."""
+        if isinstance(exc, redis.TimeoutError):
+            now = time.monotonic()
+            if self._timing_out_since is None:
+                self._timing_out_since = now
+            if now - self._timing_out_since < self._outage_after:
+                raise RedisBusy("Redis operation timed out") from exc
         self._on_redis_failure(exc)
 
     def _on_redis_failure(self, exc: Exception) -> None:

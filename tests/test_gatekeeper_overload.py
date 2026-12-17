@@ -6,14 +6,14 @@ waiting (about 650 per process, still open afterwards), and finished requests
 Traefik's ForwardAuth had already answered with a 500 after 30 seconds. A
 process that serves about 70 requests a second served 20.
 
-- ``AdmissionMiddleware`` admits ``max_in_flight`` requests at once, each
-  within a time budget; the rest get 503 with ``Retry-After``. Probes are
-  always admitted.
+- ``AdmissionMiddleware`` admits ``max_in_flight`` requests at once, a
+  ForwardAuth check within a time budget; the rest get 503 with
+  ``Retry-After``. Probes are always admitted.
 - The Redis pool is bounded and operations time out, and overload is not an
   outage: a full pool, or a timeout while Redis still answers, raises
   ``RedisBusy`` (503) and keeps the live store; only a lost connection, or
-  timeouts with no answer for ``outage_after`` seconds, switch every session
-  to the in-memory store.
+  timeouts that go on for ``outage_after`` seconds with no answer, switch every
+  session to the in-memory store.
 
 Loads the shipped modules in isolation, like tests/test_gatekeeper_redis_fallback.py;
 the generated handler and the middleware's place in the application are
@@ -25,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import importlib.util
 import sys
+import time
 import types
 from typing import Any
 
@@ -116,8 +117,8 @@ def test_busy_propagates_and_keeps_the_live_store(gk_redis: Any) -> None:
     assert _fallbacks(gk_redis) == 0
 
 
-def test_a_timeout_while_redis_answers_is_busy(gk_redis: Any) -> None:
-    store = _live(gk_redis, _Client(_RedisTimeout("Timeout reading from socket")))
+def test_the_first_timeout_is_busy_however_long_redis_was_quiet(gk_redis: Any) -> None:
+    store = _live(gk_redis, _Client(_RedisTimeout("Timeout reading from socket")), outage_after=5.0)
     store._answered()
     with pytest.raises(gk_redis.RedisBusy):
         asyncio.run(store.get("gk:session:x"))
@@ -125,9 +126,11 @@ def test_a_timeout_while_redis_answers_is_busy(gk_redis: Any) -> None:
     assert _fallbacks(gk_redis) == 0
 
 
-def test_timeouts_without_an_answer_for_outage_after_switch_to_memory(gk_redis: Any) -> None:
+def test_timeouts_that_go_on_for_outage_after_switch_to_memory(gk_redis: Any) -> None:
     store = _live(gk_redis, _Client(_RedisTimeout("Timeout reading from socket")), outage_after=5.0)
-    store._last_answer -= 6.0
+    with pytest.raises(gk_redis.RedisBusy):
+        asyncio.run(store.get("gk:session:x"))
+    store._timing_out_since -= 6.0
     assert asyncio.run(store.get("gk:session:x")) is None
     assert store.backend_name == "memory"
     assert _fallbacks(gk_redis) == 1
@@ -136,7 +139,7 @@ def test_timeouts_without_an_answer_for_outage_after_switch_to_memory(gk_redis: 
 def test_an_answer_restarts_the_outage_clock(gk_redis: Any) -> None:
     client = _Client()
     store = _live(gk_redis, client, outage_after=5.0)
-    store._last_answer -= 6.0
+    store._timing_out_since = time.monotonic() - 6.0
     assert asyncio.run(store.get("k")) == "value"
     client.error = _RedisTimeout("Timeout reading from socket")
     with pytest.raises(gk_redis.RedisBusy):
@@ -367,6 +370,25 @@ def test_past_the_budget_a_started_answer_gets_no_second_one(admission: Any) -> 
     assert _status(sent) == [200]
     assert middleware.in_flight == 0
     assert refusals.counts == {"budget": 1}
+
+
+def test_only_forward_auth_has_a_budget(admission: Any) -> None:
+    module, refusals = admission
+    middleware = module.AdmissionMiddleware(_App(delay=0.2), max_in_flight=2, budget_seconds=0.05)
+    assert _status(asyncio.run(_call(middleware, "/callback"))) == [200]
+    assert middleware.in_flight == 0
+    assert refusals.counts == {}
+
+
+def test_a_timeout_raised_by_the_app_is_not_the_budget(admission: Any) -> None:
+    module, refusals = admission
+    middleware = module.AdmissionMiddleware(
+        _App(error=TimeoutError("upstream")), max_in_flight=1, budget_seconds=1.0
+    )
+    with pytest.raises(TimeoutError, match="upstream"):
+        asyncio.run(_call(middleware))
+    assert middleware.in_flight == 0
+    assert refusals.counts == {}
 
 
 def test_an_error_releases_the_slot_and_propagates(admission: Any) -> None:

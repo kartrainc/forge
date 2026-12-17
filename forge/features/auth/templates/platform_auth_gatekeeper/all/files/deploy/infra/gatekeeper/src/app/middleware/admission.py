@@ -1,9 +1,12 @@
 """Admission control: a process takes only the requests it can serve in time.
 
-Past ``max_in_flight`` requests at once, or past a request's time budget, the
-answer is 503 with ``Retry-After`` at once, instead of a queue that keeps
-growing while the caller (Traefik's ForwardAuth) has already given up. The
-liveness, readiness and metrics probes are always admitted.
+Past ``max_in_flight`` requests at once, or past the time budget of a
+ForwardAuth check, the answer is 503 with ``Retry-After`` at once, instead of
+a queue that keeps growing while Traefik has already given up. The liveness,
+readiness and metrics probes are always admitted. Only ``/auth`` has a budget:
+sign-in, sign-out and the API-key routes make Keycloak calls that must not be
+cut half way (an organization created without its member, a code exchanged
+but not stored), and they are few.
 
 Pure ASGI, like the services' ``ContentSizeLimitMiddleware``: it adds no task
 per request, and it refuses only before the application has started its
@@ -20,6 +23,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from app.gatekeeper.metrics import OVERLOAD_REFUSALS
 
 EXEMPT_PATHS = frozenset({"/api/v1/live", "/api/v1/ready", "/metrics"})
+BUDGETED_PATHS = frozenset({"/auth"})
 RETRY_AFTER_SECONDS = 1
 OVERLOADED_BODY = json.dumps({"code": "overloaded"}).encode()
 
@@ -56,6 +60,16 @@ class AdmissionMiddleware:
             await send_overloaded(send)
             return
 
+        self.in_flight += 1
+        try:
+            if scope["path"] in BUDGETED_PATHS:
+                await self._within_budget(scope, receive, send)
+            else:
+                await self.app(scope, receive, send)
+        finally:
+            self.in_flight -= 1
+
+    async def _within_budget(self, scope: Scope, receive: Receive, send: Send) -> None:
         started = False
 
         async def tracked_send(message: Message) -> None:
@@ -64,13 +78,12 @@ class AdmissionMiddleware:
                 started = True
             await send(message)
 
-        self.in_flight += 1
         try:
-            async with asyncio.timeout(self.budget_seconds):
+            async with asyncio.timeout(self.budget_seconds) as budget:
                 await self.app(scope, receive, tracked_send)
         except TimeoutError:
+            if not budget.expired():
+                raise
             OVERLOAD_REFUSALS.labels(reason="budget").inc()
             if not started:
                 await send_overloaded(send)
-        finally:
-            self.in_flight -= 1

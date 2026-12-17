@@ -1745,8 +1745,8 @@
       "sha256": "6f7ab7e130a98c5b"
     },
     "deploy/infra/gatekeeper/README.md": {
-      "size": 4713,
-      "sha256": "1380687f019649af"
+      "size": 4836,
+      "sha256": "d640cf2197629043"
     },
     "deploy/infra/gatekeeper/config/default.yaml": {
       "size": 1896,
@@ -1885,8 +1885,8 @@
       "sha256": "0d031823b3226dd2"
     },
     "deploy/infra/gatekeeper/src/app/gatekeeper/config.py": {
-      "size": 21901,
-      "sha256": "2e726e63d4bed870"
+      "size": 21902,
+      "sha256": "9ee645cf0d6adca0"
     },
     "deploy/infra/gatekeeper/src/app/gatekeeper/delegation_grant.py": {
       "size": 7041,
@@ -1945,8 +1945,8 @@
       "sha256": "3a101af1fea7e572"
     },
     "deploy/infra/gatekeeper/src/app/gatekeeper/redis.py": {
-      "size": 31577,
-      "sha256": "b6c74734ed54fd88"
+      "size": 31789,
+      "sha256": "580c8afaf1a9c6a4"
     },
     "deploy/infra/gatekeeper/src/app/gatekeeper/routes.py": {
       "size": 58897,
@@ -1993,8 +1993,8 @@
       "sha256": "e3b0c44298fc1c14"
     },
     "deploy/infra/gatekeeper/src/app/middleware/admission.py": {
-      "size": 2688,
-      "sha256": "6eea2db9cae06648"
+      "size": 3285,
+      "sha256": "94c9de7792aadc73"
     },
     "deploy/infra/gatekeeper/src/app/middleware/api_version.py": {
       "size": 2177,
