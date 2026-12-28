@@ -64,8 +64,16 @@ Two things went wrong:
 4. **503, not 500.** A generated exception handler answers
    `RedisUnavailable` with 503 `{"code": "unavailable"}` and
    `Retry-After: 2`, counted by `gatekeeper_redis_unavailable_refusals_total`.
-5. **Reconnect within 5 s.** The reconnect loop's backoff is capped at 5 s,
-   not 60 s: memory no longer hides the time until it finds Redis again.
+5. **Reconnect within 5 s, however long the outage.** The reconnect loop's
+   backoff is capped at 5 s, not 60 s: memory no longer hides the time until
+   it finds Redis again. Its exponent is bounded (`2 ** 1024` overflowed a
+   float and ended the loop after about 85 minutes at that cap), and any
+   failed attempt, such as a `MISCONF` answer to `PING`, is logged and tried
+   again: a loop that ended would leave shared state answering 503 until the
+   process restarted, while its probes still pass.
+6. **Every path gives the same 503.** The state write of `/auth/login` and a
+   project's rate-limit key function let `RedisUnavailable` and `RedisBusy`
+   through to their handlers, instead of a plain 503 or a 500.
 
 ## Alternatives considered
 

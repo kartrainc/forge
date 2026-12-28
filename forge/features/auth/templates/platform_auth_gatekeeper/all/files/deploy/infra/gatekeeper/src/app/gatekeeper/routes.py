@@ -73,7 +73,7 @@ from app.gatekeeper.ratelimit import (
     get_tenant_quota,
     resolve_rate_limit_key,
 )
-from app.gatekeeper.redis import get_redis
+from app.gatekeeper.redis import RedisBusy, RedisUnavailable, get_redis
 from app.gatekeeper.tenant_config import (
     TenantConfig,
     get_fallback_config,
@@ -432,6 +432,8 @@ async def _begin_oidc_login(
             binding=binding,
             own_organization=own_organization,
         )
+    except (RedisBusy, RedisUnavailable):
+        raise
     except Exception as exc:  # noqa: BLE001 — fail closed on any store error
         logger.error("Could not persist OIDC bound-state envelope: %s", exc)
         return Response(status_code=503, content="Auth state store unavailable")

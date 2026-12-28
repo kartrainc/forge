@@ -262,3 +262,39 @@ def test_the_session_and_grant_stores_get_the_shared_view() -> None:
     assert "ServerSessionStore(\n            redis=client.shared," in source
     assert "DelegationGrantStore(\n                    redis=client.shared," in source
     assert "InternalTokenCache(\n            redis=client," in source
+
+
+class _PingsAfter:
+    """A client whose first pings raise ``error``, then answer."""
+
+    def __init__(self, error: BaseException, failures: int = 1) -> None:
+        self.error, self.failures, self.pings = error, failures, 0
+
+    async def ping(self) -> bool:
+        self.pings += 1
+        if self.pings <= self.failures:
+            raise self.error
+        return True
+
+
+def test_the_reconnect_loop_outlives_a_long_outage(gk_redis: Any) -> None:
+    """2 ** 1024 overflows a float: the loop died after ~85 min at a 5 s cap,
+    and shared state then answered 503 until the process restarted."""
+    store = gk_redis.ResilientRedis("redis://unused", base_delay=0.0)
+    store._attempt = 1030
+    store._redis_client = client = _PingsAfter(_RedisError("connection refused"))
+    asyncio.run(store._reconnect_loop())
+    assert client.pings == 2
+    assert store.backend_name == "redis"
+
+
+def test_an_unexpected_reconnect_error_is_a_failed_attempt(gk_redis: Any) -> None:
+    class _ResponseError(Exception):
+        """redis-py's MISCONF answer to PING is a ResponseError, not a
+        ConnectionError."""
+
+    store = gk_redis.ResilientRedis("redis://unused", base_delay=0.0)
+    store._redis_client = client = _PingsAfter(_ResponseError("MISCONF"))
+    asyncio.run(store._reconnect_loop())
+    assert client.pings == 2
+    assert store.backend_name == "redis"

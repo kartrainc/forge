@@ -637,7 +637,8 @@ class ResilientRedis:
     async def _reconnect_loop(self) -> None:
         """Background task: retry Redis with exponential backoff."""
         while not self._shutting_down and not self._using_redis:
-            delay = min(self._base_delay * (2**self._attempt), self._max_delay)
+            # A bounded exponent: 2 ** 1024 overflows a float and ends the loop.
+            delay = min(self._base_delay * 2 ** min(self._attempt, 10), self._max_delay)
             logger.info(
                 "Retrying Redis connection in %.1fs (attempt %d)…",
                 delay,
@@ -658,7 +659,7 @@ class ResilientRedis:
                 REDIS_RECONNECTIONS.inc()
                 logger.info("Redis reconnected successfully.")
                 return
-            except (*_RECONNECT_ERRORS, RedisBusy) as exc:
+            except Exception as exc:  # noqa: BLE001 — the loop must outlive any failure
                 self._attempt += 1
                 logger.warning(
                     "Redis reconnect attempt %d failed: %s", self._attempt, exc

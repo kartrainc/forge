@@ -66,7 +66,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
-from app.gatekeeper.redis import RedisBusy, get_redis
+from app.gatekeeper.redis import RedisBusy, RedisUnavailable, get_redis
 
 logger = logging.getLogger(__name__)
 
@@ -230,6 +230,9 @@ async def resolve_rate_limit_key(subject: RateLimitSubject) -> RateLimitKey:
         As raised by the key function: the request is refused (403).
     RedisBusy
         As raised by a key function that reads Redis: overload (503).
+    RedisUnavailable
+        As raised by a key function that reads shared state with Redis down
+        (503).
     RateLimitKeyError
         For any other failure of the key function, or a result that is not a
         valid :class:`RateLimitKey`: the request fails (500).
@@ -239,7 +242,7 @@ async def resolve_rate_limit_key(subject: RateLimitSubject) -> RateLimitKey:
         result = function(subject)
         if inspect.isawaitable(result):
             result = await result
-    except (RateLimitIdentityError, RedisBusy):
+    except (RateLimitIdentityError, RedisBusy, RedisUnavailable):
         raise
     except Exception as exc:
         raise RateLimitKeyError(f"rate-limit key function {function!r} failed") from exc

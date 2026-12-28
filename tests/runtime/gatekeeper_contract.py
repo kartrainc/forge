@@ -2247,6 +2247,33 @@ async def test_with_redis_down_shared_state_answers_503_and_stays_out_of_memory(
     assert after.status_code == 200, after.text
 
 
+async def test_with_redis_down_a_sign_in_on_a_cached_route_answers_503(runtime, monkeypatch):
+    """A host whose tenant route is cached in the process reaches the state
+    write without touching Redis; that write's refusal is the same 503."""
+    from app.gatekeeper import redis as redis_module
+
+    r = runtime
+    store = redis_module.get_redis()
+    monkeypatch.setattr(store, "_schedule_reconnect", lambda: None)
+    host = "app.localhost"
+    tenant_config._config_cache[host] = (
+        time.monotonic(),
+        tenant_config.get_fallback_config(host),
+    )
+    before = _sample("gatekeeper_redis_unavailable_refusals_total")
+    client = _generated_handlers(r)
+    try:
+        store._using_redis = False
+        login = await client.get("/auth/login")
+    finally:
+        store._using_redis = True
+        await client.aclose()
+    assert login.status_code == 503, login.text
+    assert login.headers["retry-after"] == "2"
+    assert login.json() == {"code": "unavailable"}
+    assert _sample("gatekeeper_redis_unavailable_refusals_total") == before + 1
+
+
 async def test_with_redis_down_a_session_is_not_issued_in_memory(runtime, monkeypatch):
     from app.gatekeeper import redis as redis_module
 
@@ -2373,3 +2400,22 @@ async def test_a_key_function_that_finds_redis_busy_answers_503(runtime, rate_li
         await client.aclose()
     assert response.status_code == 503
     assert response.json() == {"code": "overloaded"}
+
+
+async def test_a_key_function_that_finds_redis_down_answers_503(runtime, rate_limit_key):
+    """A key function that reads shared state with Redis down: 503
+    ``unavailable``, not the 500 of a failed key function."""
+    from app.gatekeeper.redis import RedisUnavailable
+
+    async def down(subject):
+        raise RedisUnavailable("Redis is down")
+
+    rate_limit_key(down)
+    client = _generated_handlers(runtime)
+    try:
+        response = await client.get("/auth", headers=API)
+    finally:
+        await client.aclose()
+    assert response.status_code == 503
+    assert response.headers["retry-after"] == "2"
+    assert response.json() == {"code": "unavailable"}
