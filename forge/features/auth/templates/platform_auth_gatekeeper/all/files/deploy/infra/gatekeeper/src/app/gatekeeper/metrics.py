@@ -118,6 +118,17 @@ REDIS_RECONNECTIONS = Counter(
 )
 """Incremented by ``ResilientRedis``'s reconnect loop once per recovery."""
 
+REDIS_UNAVAILABLE_REFUSALS = Counter(
+    "gatekeeper_redis_unavailable_refusals_total",
+    "Requests refused with 503 because Redis was down and they needed shared state",
+)
+"""
+Incremented once per request refused with
+:class:`app.gatekeeper.redis.RedisUnavailable`: a sign-in's state, a session,
+a delegation grant, an API key, the own-organization lock or a tenant route,
+which are never read from or written to the in-memory store.
+"""
+
 # ── Overload ───────────────────────────────────────────────────────────────
 
 OVERLOAD_REFUSALS = Counter(

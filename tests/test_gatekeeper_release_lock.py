@@ -61,6 +61,9 @@ class _StubPool:
             raise self.error
         return object()
 
+    async def ensure_connection(self, connection: Any) -> None:
+        pass
+
 
 class _WatchError(Exception):
     pass

@@ -97,7 +97,7 @@ async def resolve_tenant_config(hostname: str) -> TenantConfig | None:
     from app.gatekeeper.redis import get_redis
 
     try:
-        r = get_redis()
+        r = get_redis().shared
         raw = await r.get(f"tenant-route:{hostname}")
     except RuntimeError:
         # Redis not initialised — skip

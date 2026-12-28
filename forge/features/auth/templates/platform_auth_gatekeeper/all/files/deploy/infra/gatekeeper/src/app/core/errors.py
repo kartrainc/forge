@@ -1,3 +1,4 @@
+import json
 import logging
 
 from fastapi import Request, status
@@ -6,6 +7,10 @@ from pydantic import BaseModel
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 logger = logging.getLogger("app.errors")
+
+# The first reconnect attempt runs a second after Redis is lost.
+UNAVAILABLE_RETRY_AFTER_SECONDS = 2
+UNAVAILABLE_BODY = json.dumps({"code": "unavailable"}).encode()
 
 
 class Error(BaseModel):
@@ -64,6 +69,21 @@ def validation_exception_handler(request: Request, exc: Exception) -> JSONRespon
             type="ValidationError",
             detail={"errors": list(errors)},
         ).model_dump(),
+    )
+
+
+async def redis_unavailable_handler(request: Request, exc: Exception) -> Response:
+    """Redis is down and the request needs state another replica must read
+    (``RedisUnavailable``): 503 with ``Retry-After``, counted, never answered
+    from this process's memory."""
+    from app.gatekeeper.metrics import REDIS_UNAVAILABLE_REFUSALS
+
+    REDIS_UNAVAILABLE_REFUSALS.inc()
+    return Response(
+        UNAVAILABLE_BODY,
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        media_type="application/json",
+        headers={"Retry-After": str(UNAVAILABLE_RETRY_AFTER_SECONDS)},
     )
 
 

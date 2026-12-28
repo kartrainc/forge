@@ -73,7 +73,7 @@ from app.gatekeeper.ratelimit import (
     get_tenant_quota,
     resolve_rate_limit_key,
 )
-from app.gatekeeper.redis import get_redis
+from app.gatekeeper.redis import RedisBusy, RedisUnavailable, get_redis
 from app.gatekeeper.tenant_config import (
     TenantConfig,
     get_fallback_config,
@@ -199,7 +199,7 @@ async def _store_auth_state(
         "own_organization": own_organization,
         "issued_at": int(time.time()),
     }
-    redis = get_redis()
+    redis = get_redis().shared
     await redis.setex(
         _auth_state_key(state),
         cfg.oidc_state_envelope_ttl_seconds,
@@ -218,7 +218,7 @@ async def _pop_auth_state(state: str) -> dict[str, Any] | None:
     malformed row is still consumed by the ``GETDEL`` so it cannot be
     replayed either.
     """
-    redis = get_redis()
+    redis = get_redis().shared
     key = _auth_state_key(state)
     # Atomic single-use pop: GETDEL returns the value and deletes it in one
     # round-trip (no separate delete -> no TOCTOU race).
@@ -432,6 +432,8 @@ async def _begin_oidc_login(
             binding=binding,
             own_organization=own_organization,
         )
+    except (RedisBusy, RedisUnavailable):
+        raise
     except Exception as exc:  # noqa: BLE001 — fail closed on any store error
         logger.error("Could not persist OIDC bound-state envelope: %s", exc)
         return Response(status_code=503, content="Auth state store unavailable")
@@ -1040,7 +1042,7 @@ async def _own_organization(tc: TenantConfig, claims: Mapping[str, Any]) -> str 
         enabled = [o for o in organizations if o.get("enabled", True)]
         return str(enabled[0]["alias"]) if len(enabled) == 1 else None
 
-    redis = get_redis()
+    redis = get_redis().shared
     lock = f"gk:own-organization:{tc.realm_name}:{sub}"
     token = secrets.token_urlsafe(16)
     # Outlasts the Admin API calls below (10 s timeout each).

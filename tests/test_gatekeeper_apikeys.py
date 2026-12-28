@@ -43,6 +43,8 @@ class _FakeRedis:
     def __init__(self) -> None:
         self.kv: dict[str, str] = {}
         self.sets: dict[str, set[str]] = {}
+        # apikeys.py takes the client's shared view (state other replicas read).
+        self.shared = self
 
     async def get(self, key: str) -> str | None:
         return self.kv.get(key)
