@@ -11,9 +11,9 @@ was rescheduled:
   could read it; the ``/callback`` that reached the other replica found none
   and answered 400. Sessions, grants and API keys fared the same way.
 
-A connection idle for more than a second is now pinged before use and
-replaced if Redis closed it, without sending any command twice, and the shared
-view (``ResilientRedis.shared``) raises ``RedisUnavailable`` (503) while
+A connection the server closed, or one idle for more than a second that fails
+a ``PING``, is now replaced before use, without sending any command twice, and
+the shared view (``ResilientRedis.shared``) raises ``RedisUnavailable`` (503) while
 Redis is down instead of reading or writing memory. Rate-limit counters and
 caches keep the fallback.
 
@@ -76,9 +76,13 @@ def test_connections_are_pinged_when_idle_and_commands_never_retried(
 
 
 class _Connection:
-    def __init__(self, error: BaseException | None = None) -> None:
+    def __init__(self, error: BaseException | None = None, *, closed: bool = False) -> None:
         self.error = error
+        self.closed = closed
         self.calls: list[str] = []
+
+    async def can_read(self) -> bool:
+        return self.closed
 
     async def check_health(self) -> None:
         self.calls.append("ping")
@@ -99,6 +103,12 @@ def test_a_connection_that_fails_its_ping_is_replaced_before_use(
     connection = _Connection(error)
     asyncio.run(gk_redis._BoundedPool().ensure_connection(connection))
     assert connection.calls == ["ping", "disconnect", "connect"]
+
+
+def test_a_connection_the_server_closed_is_replaced_without_a_ping(gk_redis: Any) -> None:
+    connection = _Connection(closed=True)
+    asyncio.run(gk_redis._BoundedPool().ensure_connection(connection))
+    assert connection.calls == ["disconnect", "connect"]
 
 
 def test_a_live_connection_is_handed_out_as_it_is(gk_redis: Any) -> None:

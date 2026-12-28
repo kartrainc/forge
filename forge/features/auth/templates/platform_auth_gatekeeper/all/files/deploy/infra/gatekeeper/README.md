@@ -103,11 +103,11 @@ and no gap that long between them, switch to the in-memory store as before.
 `gatekeeper_overload_refusals_total{reason}` counts the 503s: `in_flight`,
 `budget` or `redis_busy`.
 
-A pooled connection idle for more than a second is pinged before use and
-replaced if Redis closed it; a command is never sent twice. State another
-replica reads never goes to memory: while Redis cannot be reached, sign-in
-state, sessions, delegation grants, API keys, the own-organization lock and
-tenant routes answer 503 `{"code": "unavailable"}` with `Retry-After: 2`,
+A pooled connection the server closed, or one idle for more than a second that
+fails a `PING`, is replaced before use; a command is never sent twice. State
+another replica reads never goes to memory: while Redis cannot be reached,
+sign-in state, sessions, delegation grants, API keys, the own-organization lock
+and tenant routes answer 503 `{"code": "unavailable"}` with `Retry-After: 2`,
 counted by `gatekeeper_redis_unavailable_refusals_total`, until the reconnect
 loop finds Redis again (within 5 s). Rate-limit counters and the
 internal-token cache keep the in-memory fallback.

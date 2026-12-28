@@ -18,8 +18,8 @@ less than ``outage_after`` seconds after the first timeout since Redis last
 answered, raises :class:`RedisBusy` (answered 503) and keeps the live store.
 Only a refused or lost connection, or timeouts that go on for ``outage_after``
 seconds with no answer and no gap of that long between them, switch to the
-in-memory store. A pooled connection idle for more than a second is checked
-with a ``PING`` before use and replaced if Redis has closed it (a restarted or
+in-memory store. A pooled connection the server closed, or one idle for more
+than a second that fails a ``PING``, is replaced before use (a restarted or
 rescheduled server); a command is never sent twice.
 
 State another replica must read never goes to the in-memory store: a sign-in's
@@ -74,8 +74,8 @@ class RedisUnavailable(Exception):
     memory, where the other replicas cannot see it."""
 
 
-# A connection idle this long is pinged before use. Redis cannot restart faster,
-# so every connection it closed is idle longer than this when it is back.
+# A connection idle this long is pinged before use, for a server that vanished
+# without closing it; Redis cannot come back faster.
 _IDLE_CHECK_SECONDS = 1
 
 
@@ -95,6 +95,10 @@ class _BoundedPool(redis.BlockingConnectionPool):
     async def ensure_connection(self, connection: Any) -> None:
         await super().ensure_connection(connection)
         try:
+            # redis-py skips this check while maintenance notifications are on
+            # (their default): a connection the server closed reads as EOF here.
+            if await connection.can_read():
+                raise redis.ConnectionError("connection closed or not ready")
             await connection.check_health()
         except (redis.ConnectionError, redis.TimeoutError, OSError):
             await connection.disconnect()

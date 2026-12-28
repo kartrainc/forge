@@ -26,9 +26,11 @@ recreated a day earlier:
 
 Two things went wrong:
 
-- **A closed connection is handed out.** The pool checks a connection only
-  for data already waiting on it, which a socket to a vanished pod does not
-  show. The first command on it fails, though a new connection would answer.
+- **A closed connection is handed out.** redis-py's pool checks a connection
+  for an end of stream before handing it out, but skips the check while
+  maintenance notifications are on, which is their default (`"auto"`). A
+  socket to a pod that vanished without closing it shows nothing at all. The
+  first command on either fails, though a new connection would answer.
 - **State other replicas read falls back to one process's memory.** OIDC
   state, server sessions, delegation grants, API-key records, the
   own-organization lock and tenant routes are written by one replica and
@@ -39,14 +41,15 @@ Two things went wrong:
 
 ## Decision
 
-1. **Ping an idle connection before use.** The pool's connections get
-   `health_check_interval=1`, and the pool runs the check when it hands one
-   out: a connection idle for more than a second sends `PING` first, and one
-   whose `PING` fails is reconnected before the command is sent. Redis cannot
-   restart within a second, so every connection it closed is caught. Busy
-   connections are never pinged. Commands are never retried: a command whose
-   connection drops after Redis ran it would run twice (a `GETDEL` would lose
-   the sign-in's state, a `SET NX` would find its own lock).
+1. **Check a connection before use.** When the pool hands out a connection
+   it first checks it for an end of stream itself, so a connection the server
+   closed is reconnected however recently it was used. A connection idle for
+   more than a second (`health_check_interval=1`) also sends `PING`, for a
+   server that vanished without closing it, which cannot come back within a
+   second; one whose `PING` fails is reconnected. Busy connections are never
+   pinged. Commands are never retried: a command whose connection drops after
+   Redis ran it would run twice (a `GETDEL` would lose the sign-in's state, a
+   `SET NX` would find its own lock).
 2. **A `shared` view that never falls back.** `ResilientRedis.shared` has
    the same commands and pipeline, run on the same connection and the same
    outage rules, but while Redis cannot be reached it raises
@@ -82,7 +85,8 @@ Two things went wrong:
 ## Consequences
 
 - A Redis pod that moves no longer switches a healthy process to memory: a
-  stale connection is replaced before its command is sent.
+  stale connection is replaced before its command is sent. A connection that
+  dies while its command is in flight is still a lost connection.
 - A command on a connection idle for more than a second costs one more round
   trip; under load connections are reused before that.
 - While Redis is down, sign-in, sign-out, session checks, API-key routes and
