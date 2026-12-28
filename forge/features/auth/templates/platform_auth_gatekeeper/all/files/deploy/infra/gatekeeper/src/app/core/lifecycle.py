@@ -159,7 +159,7 @@ class AppLifecycle:
                 f"SESSION_FERNET_KEY invalid: {exc}"
             ) from exc
         app.state.server_session = ServerSessionStore(
-            redis=client, fernet=session_fernet
+            redis=client.shared, fernet=session_fernet
         )
         logger.info(
             "BFF server-session store ready: idle=%ds abs=%ds enabled=%s",
@@ -182,7 +182,7 @@ class AppLifecycle:
                 app.state.delegation_grant_store = None
             else:
                 app.state.delegation_grant_store = DelegationGrantStore(
-                    redis=client, fernet=fernet
+                    redis=client.shared, fernet=fernet
                 )
                 logger.info("Delegation-grant endpoints ready")
         else:

@@ -80,7 +80,8 @@ async def runtime(tmp_path, monkeypatch):
         )
     )
     ring = FileKeyRing(tmp_path)
-    sessions = ServerSessionStore(resilient, Fernet(Fernet.generate_key()))
+    # As the lifespan wires them: sessions and grants on the shared view.
+    sessions = ServerSessionStore(resilient.shared, Fernet(Fernet.generate_key()))
     # Import the real routing factory only after settings/fixtures are installed.
     from app.main import _configure_routers
 
@@ -99,7 +100,7 @@ async def runtime(tmp_path, monkeypatch):
     app.state.service_registry = registry
     app.state.service_verifier = PreSharedSecretVerifier(registry)
     app.state.delegation_grant_store = DelegationGrantStore(
-        resilient, Fernet(Fernet.generate_key())
+        resilient.shared, Fernet(Fernet.generate_key())
     )
     client = httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://app.localhost"
@@ -2193,6 +2194,80 @@ async def test_a_busy_redis_answers_503_and_keeps_every_session(runtime):
         "gatekeeper_overload_refusals_total", {"reason": "redis_busy"}
     ) == before + 1
     assert after.status_code == 200
+
+
+async def test_a_closed_pooled_connection_is_replaced_once_and_timeouts_are_not_retried():
+    """Redis.from_pool gives the pool's connections no retry of their own: a
+    connection the server closed (a restarted Redis) failed its first command
+    and switched the process to memory."""
+    import redis.asyncio as redis_asyncio
+    from app.gatekeeper import redis as redis_module
+
+    client = redis_module._open_client(
+        "redis://localhost:6379",
+        max_connections=2,
+        pool_timeout=0.1,
+        socket_timeout=0.1,
+        connect_timeout=0.1,
+    )
+    try:
+        connection = client.connection_pool.make_connection()
+        assert connection.retry.get_retries() == 1
+        assert set(connection.retry._supported_errors) == {redis_asyncio.ConnectionError}
+    finally:
+        await client.aclose()
+
+
+async def test_with_redis_down_shared_state_answers_503_and_stays_out_of_memory(
+    runtime, monkeypatch
+):
+    """A session, a sign-in's state and a tenant route are refused while Redis
+    is down, not served from one replica's memory where the others cannot see
+    them; the request is answered again once Redis is back."""
+    from app.gatekeeper import redis as redis_module
+
+    r = runtime
+    store = redis_module.get_redis()
+    monkeypatch.setattr(store, "_schedule_reconnect", lambda: None)
+    before = _sample("gatekeeper_redis_unavailable_refusals_total")
+    client = _generated_handlers(r)
+    try:
+        store._using_redis = False
+        session = await client.get("/auth", headers=API)
+        login = await client.get("/auth/login")
+        store._using_redis = True
+        after = await client.get("/auth", headers=API)
+    finally:
+        await client.aclose()
+    for refused in (session, login):
+        assert refused.status_code == 503, refused.text
+        assert refused.headers["retry-after"] == "2"
+        assert refused.json() == {"code": "unavailable"}
+    assert _sample("gatekeeper_redis_unavailable_refusals_total") == before + 2
+    assert [k for k in store._memory._data if not k.startswith("ratelimit:")] == []
+    assert after.status_code == 200, after.text
+
+
+async def test_with_redis_down_a_session_is_not_issued_in_memory(runtime, monkeypatch):
+    from app.gatekeeper import redis as redis_module
+
+    r = runtime
+    store = redis_module.get_redis()
+    monkeypatch.setattr(store, "_schedule_reconnect", lambda: None)
+    store._using_redis = False
+    try:
+        with pytest.raises(redis_module.RedisUnavailable):
+            await r.sessions.issue(
+                access_token="token",
+                refresh_token="refresh",
+                tenant_id=TENANT,
+                sub="admin",
+                idle_timeout_seconds=600,
+                absolute_timeout_seconds=600,
+            )
+    finally:
+        store._using_redis = True
+    assert store._memory._data == {}
 
 
 async def test_admission_runs_first_with_the_configured_limits(runtime, monkeypatch):

@@ -1745,8 +1745,8 @@
       "sha256": "6f7ab7e130a98c5b"
     },
     "deploy/infra/gatekeeper/README.md": {
-      "size": 5150,
-      "sha256": "10088e710746e361"
+      "size": 5609,
+      "sha256": "a85829fc28d8c152"
     },
     "deploy/infra/gatekeeper/config/default.yaml": {
       "size": 1896,
@@ -1861,20 +1861,20 @@
       "sha256": "245bbc9d767021be"
     },
     "deploy/infra/gatekeeper/src/app/core/errors.py": {
-      "size": 3070,
-      "sha256": "fcedec21b24329d2"
+      "size": 3845,
+      "sha256": "c6e11b6656825423"
     },
     "deploy/infra/gatekeeper/src/app/core/lifecycle.py": {
-      "size": 9742,
-      "sha256": "dbea3dd748d0f004"
+      "size": 9756,
+      "sha256": "b334302da063b253"
     },
     "deploy/infra/gatekeeper/src/app/gatekeeper/__init__.py": {
       "size": 697,
       "sha256": "34bcdba3aaf1d37b"
     },
     "deploy/infra/gatekeeper/src/app/gatekeeper/apikeys.py": {
-      "size": 8762,
-      "sha256": "b192fd702de61396"
+      "size": 8790,
+      "sha256": "799a08c2443c31f5"
     },
     "deploy/infra/gatekeeper/src/app/gatekeeper/apikeys_api.py": {
       "size": 12649,
@@ -1921,8 +1921,8 @@
       "sha256": "a4dd2c7e240c9c3c"
     },
     "deploy/infra/gatekeeper/src/app/gatekeeper/metrics.py": {
-      "size": 6859,
-      "sha256": "f73dcb6bc36fe941"
+      "size": 7302,
+      "sha256": "8fddeec636b401cb"
     },
     "deploy/infra/gatekeeper/src/app/gatekeeper/oidc.py": {
       "size": 5398,
@@ -1945,12 +1945,12 @@
       "sha256": "3a101af1fea7e572"
     },
     "deploy/infra/gatekeeper/src/app/gatekeeper/redis.py": {
-      "size": 32155,
-      "sha256": "3b26aa4af5e641a5"
+      "size": 36541,
+      "sha256": "125f2265ebc4a595"
     },
     "deploy/infra/gatekeeper/src/app/gatekeeper/routes.py": {
-      "size": 58897,
-      "sha256": "e10d6964def56f8a"
+      "size": 58918,
+      "sha256": "20e000fd8dafe930"
     },
     "deploy/infra/gatekeeper/src/app/gatekeeper/routes_jwks.py": {
       "size": 1839,
@@ -1981,12 +1981,12 @@
       "sha256": "57ac8f8bd6d5c3fe"
     },
     "deploy/infra/gatekeeper/src/app/gatekeeper/tenant_config.py": {
-      "size": 6323,
-      "sha256": "4c355667e56ebabf"
+      "size": 6330,
+      "sha256": "7446f0b9c0884e68"
     },
     "deploy/infra/gatekeeper/src/app/main.py": {
-      "size": 4602,
-      "sha256": "a3d37715db11a917"
+      "size": 4726,
+      "sha256": "564811c64711cbd4"
     },
     "deploy/infra/gatekeeper/src/app/middleware/__init__.py": {
       "size": 0,

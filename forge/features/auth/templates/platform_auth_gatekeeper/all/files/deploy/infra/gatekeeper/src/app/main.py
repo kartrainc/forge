@@ -20,12 +20,13 @@ from app.core.errors import (
     global_exception_handler,
     http_exception_handler,
     redis_busy_handler,
+    redis_unavailable_handler,
     validation_exception_handler,
 )
 from app.core.lifecycle import AppLifecycle
 from app.gatekeeper.apikeys_api import router as apikeys_router
 from app.gatekeeper.config import get_settings as gatekeeper_settings
-from app.gatekeeper.redis import RedisBusy
+from app.gatekeeper.redis import RedisBusy, RedisUnavailable
 from app.gatekeeper.routes import router as gatekeeper_router
 from app.gatekeeper.routes_jwks import router as gatekeeper_jwks_router
 from app.gatekeeper.routes_session import router as gatekeeper_session_router
@@ -88,6 +89,7 @@ def _configure_exceptions(app: FastAPI) -> None:
     """Register global exception handlers."""
     app.add_exception_handler(StarletteHTTPException, http_exception_handler)
     app.add_exception_handler(RedisBusy, redis_busy_handler)
+    app.add_exception_handler(RedisUnavailable, redis_unavailable_handler)
     app.add_exception_handler(RequestValidationError, validation_exception_handler)
     app.add_exception_handler(Exception, global_exception_handler)
 

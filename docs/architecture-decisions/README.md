@@ -27,3 +27,4 @@ proposals.
 | [016](ADR-016-a-live-query-extra-for-the-vue-template.md) | A live-query extra for the Vue template | Accepted |
 | [017](ADR-017-a-rate-limit-key-port-for-the-gatekeeper.md) | A rate-limit key port for the gatekeeper | Proposed |
 | [018](ADR-018-overload-protection-for-the-gatekeeper.md) | Overload protection for the gatekeeper | Proposed |
+| [019](ADR-019-shared-state-stays-in-redis-for-the-gatekeeper.md) | Shared state stays in Redis for the gatekeeper | Proposed |

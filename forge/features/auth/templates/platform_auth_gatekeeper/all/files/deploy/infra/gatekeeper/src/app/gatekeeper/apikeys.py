@@ -117,7 +117,7 @@ async def store_api_key(
     expires_at: int,
 ) -> None:
     """Persist the hashed key metadata in Redis."""
-    r = get_redis()
+    r = get_redis().shared
     payload = json.dumps(
         {
             "key_id": key_id,
@@ -145,7 +145,7 @@ async def validate_api_key(plain_key: str) -> APIKeyRecord | None:
     Returns the :class:`APIKeyRecord` on success, or ``None`` if the key
     is unknown / revoked.
     """
-    r = get_redis()
+    r = get_redis().shared
     key_hash = hash_api_key(plain_key)
     raw = await r.get(_redis_key(key_hash))
     if raw is None:
@@ -192,7 +192,7 @@ async def revoke_api_key(key_hash: str, tenant_id: str) -> bool:
     (cross-tenant IDOR). We load the record first and compare its stored
     ``tenant_id`` before deleting.
     """
-    r = get_redis()
+    r = get_redis().shared
     raw = await r.get(_redis_key(key_hash))
     if raw is None:
         return False
@@ -221,7 +221,7 @@ async def list_api_keys(tenant_id: str) -> list[dict]:
 
     The actual secret is never stored in Redis, so this is safe to expose.
     """
-    r = get_redis()
+    r = get_redis().shared
     hashes = await r.smembers(f"apikeys_by_tenant:{tenant_id}")
     results: list[dict] = []
     for h in hashes:

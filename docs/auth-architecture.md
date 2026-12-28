@@ -455,7 +455,7 @@ the gatekeeper resolves from Redis with a 60s in-process cache).
 | `REDIS_POOL_TIMEOUT_SECONDS` | `0.5` | wait for a free Redis connection (pool: 2 × `GATEKEEPER_MAX_IN_FLIGHT` + 4) |
 | `REDIS_SOCKET_TIMEOUT_SECONDS` | `1` | limit of one Redis operation |
 | `REDIS_CONNECT_TIMEOUT_SECONDS` | `0.5` | limit of opening a Redis connection |
-| `REDIS_OUTAGE_AFTER_SECONDS` | `5` | timeouts that go on this long with no answer and no gap this long between them, switch to the in-memory store; until then they answer 503 |
+| `REDIS_OUTAGE_AFTER_SECONDS` | `5` | timeouts that go on this long with no answer and no gap this long between them, switch rate-limit counters and caches to the in-memory store; until then they answer 503. Sessions, sign-in state, grants, API keys and tenant routes never fall back: they answer 503 while Redis is down ([ADR-019](architecture-decisions/ADR-019-shared-state-stays-in-redis-for-the-gatekeeper.md)) |
 
 ## Compliance notes
 

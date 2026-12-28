@@ -18,7 +18,15 @@ less than ``outage_after`` seconds after the first timeout since Redis last
 answered, raises :class:`RedisBusy` (answered 503) and keeps the live store.
 Only a refused or lost connection, or timeouts that go on for ``outage_after``
 seconds with no answer and no gap of that long between them, switch to the
-in-memory store.
+in-memory store. A pooled connection Redis has closed (a restarted or
+rescheduled server) is replaced and the command sent again once before it
+counts as lost.
+
+State another replica must read never goes to the in-memory store: a sign-in's
+state, sessions, delegation grants, API keys, the own-organization lock and the
+tenant routes use :attr:`ResilientRedis.shared`, whose operations raise
+:class:`RedisUnavailable` (answered 503) while Redis is down. Rate-limit
+counters and caches keep the fallback.
 
 Public API
 ----------
@@ -38,6 +46,8 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 import redis.asyncio as redis
+from redis.asyncio.retry import Retry
+from redis.backoff import NoBackoff
 
 from app.gatekeeper.config import get_settings
 from app.gatekeeper.metrics import REDIS_FALLBACK_EVENTS, REDIS_RECONNECTIONS
@@ -58,6 +68,12 @@ class RedisBusy(Exception):
     """Redis is reachable but this process cannot get an answer in time: no
     free pooled connection, or a timed-out operation. The request is refused
     (503) instead of switching every session to the in-memory store."""
+
+
+class RedisUnavailable(Exception):
+    """Redis is down and the operation keeps state another replica must read.
+    The request is refused (503) instead of reading or writing this process's
+    memory, where the other replicas cannot see it."""
 
 
 class _BoundedPool(redis.BlockingConnectionPool):
@@ -88,6 +104,10 @@ def _open_client(
         socket_timeout=socket_timeout,
         socket_connect_timeout=connect_timeout,
         decode_responses=True,
+        # Redis.from_pool keeps the pool's connections, which get no retry of
+        # their own: replace one the server closed and send the command again,
+        # once. Timeouts are not retried: they are overload (RedisBusy).
+        retry=Retry(NoBackoff(), 1, supported_errors=(redis.ConnectionError,)),
     )
     return redis.Redis.from_pool(pool)
 
@@ -325,9 +345,16 @@ class ResilientPipeline:
     in-memory store if Redis fails mid-pipeline.
     """
 
-    def __init__(self, manager: ResilientRedis, *, transaction: bool = False) -> None:
+    def __init__(
+        self,
+        manager: ResilientRedis,
+        *,
+        transaction: bool = False,
+        fallback: bool = True,
+    ) -> None:
         self._manager = manager
         self._transaction = transaction
+        self._fallback = fallback
         self._redis_pipe: Any | None = None
         self._memory_pipe: InMemoryPipeline | None = None
         self._commands: list[tuple[str, tuple[Any, ...]]] = []
@@ -345,6 +372,8 @@ class ResilientPipeline:
                 self._manager._on_redis_failure(exc)
                 self._redis_pipe = None
 
+        if not self._fallback:
+            raise RedisUnavailable("Redis is down")
         self._memory_pipe = self._manager._memory.pipeline(self._transaction)
         await self._memory_pipe.__aenter__()
         return self
@@ -430,6 +459,8 @@ class ResilientPipeline:
                 result = await self._redis_pipe.execute()
             except _RECONNECT_ERRORS as exc:
                 self._manager._on_redis_error(exc)
+                if not self._fallback:
+                    raise RedisUnavailable("Redis is down") from exc
                 # Replay queued commands on the in-memory store.
                 mem_pipe = self._manager._memory.pipeline()
                 for cmd, args in self._commands:
@@ -515,8 +546,16 @@ class ResilientRedis:
         self._max_delay = max_delay
         self._attempt = 0
         self._shutting_down = False
+        self._shared = SharedRedis(self)
 
     # -- Public properties ------------------------------------------------
+
+    @property
+    def shared(self) -> SharedRedis:
+        """The same client for state another replica must read: its
+        operations raise :class:`RedisUnavailable` instead of using the
+        in-memory store."""
+        return self._shared
 
     @property
     def is_connected(self) -> bool:
@@ -647,14 +686,23 @@ class ResilientRedis:
 
     async def _exec(self, op: str, *args: Any, **kwargs: Any) -> Any:
         """Try *op* on Redis; fall back to in-memory on connection error."""
+        return await self._run(op, args, kwargs, fallback=True)
+
+    async def _run(
+        self, op: str, args: tuple[Any, ...], kwargs: dict[str, Any], *, fallback: bool
+    ) -> Any:
         if self._using_redis:
             try:
                 result = await getattr(self._redis_client, op)(*args, **kwargs)
             except _RECONNECT_ERRORS as exc:
                 self._on_redis_error(exc)
+                if not fallback:
+                    raise RedisUnavailable("Redis is down") from exc
             else:
                 self._answered()
                 return result
+        if not fallback:
+            raise RedisUnavailable("Redis is down")
         return await getattr(self._memory, op)(*args, **kwargs)
 
     async def get(self, key: str) -> str | None:
@@ -707,6 +755,9 @@ class ResilientRedis:
         it and nothing is deleted. The in-memory store does the same check on
         fallback. Returns 1 if the key was deleted, else 0.
         """
+        return await self._delete_if_equals(key, value, fallback=True)
+
+    async def _delete_if_equals(self, key: str, value: str, *, fallback: bool) -> int:
         if self._using_redis:
             try:
                 async with self._redis_client.pipeline(  # type: ignore[union-attr]
@@ -725,6 +776,10 @@ class ResilientRedis:
                         return 0
             except _RECONNECT_ERRORS as exc:
                 self._on_redis_error(exc)
+                if not fallback:
+                    raise RedisUnavailable("Redis is down") from exc
+        if not fallback:
+            raise RedisUnavailable("Redis is down")
         return await self._memory.delete_if_equals(key, value)
 
     async def incr(self, key: str) -> int:
@@ -750,6 +805,56 @@ class ResilientRedis:
 
     async def aclose(self) -> None:
         await self.close()
+
+
+class SharedRedis:
+    """:class:`ResilientRedis` for state another replica must read (a sign-in's
+    state, sessions, grants, API keys, locks, tenant routes). Each operation
+    raises :class:`RedisUnavailable` when Redis is down instead of using the
+    in-memory store; a failure still switches the client's other users to it.
+    """
+
+    def __init__(self, manager: ResilientRedis) -> None:
+        self._manager = manager
+
+    async def _run(self, op: str, *args: Any, **kwargs: Any) -> Any:
+        return await self._manager._run(op, args, kwargs, fallback=False)
+
+    async def get(self, key: str) -> str | None:
+        return await self._run("get", key)
+
+    async def getdel(self, key: str) -> str | None:
+        return await self._run("getdel", key)
+
+    async def set(self, key: str, value: str, **kwargs: Any) -> bool | None:  # noqa: A003
+        return await self._run("set", key, value, **kwargs)
+
+    async def setex(self, key: str, seconds: int, value: str) -> None:
+        await self._run("setex", key, seconds, value)
+
+    async def mget(self, *keys: str) -> list[str | None]:
+        return await self._run("mget", *keys)
+
+    async def ttl(self, key: str) -> int:
+        return await self._run("ttl", key)
+
+    async def delete(self, *keys: str) -> int:
+        return await self._run("delete", *keys)
+
+    async def delete_if_equals(self, key: str, value: str) -> int:
+        return await self._manager._delete_if_equals(key, value, fallback=False)
+
+    async def sadd(self, key: str, *members: str) -> int:
+        return await self._run("sadd", key, *members)
+
+    async def smembers(self, key: str) -> builtins.set[str]:
+        return await self._run("smembers", key)
+
+    async def srem(self, key: str, *members: str) -> int:
+        return await self._run("srem", key, *members)
+
+    def pipeline(self, transaction: bool = False) -> ResilientPipeline:
+        return ResilientPipeline(self._manager, transaction=transaction, fallback=False)
 
 
 # ╔═══════════════════════════════════════════════════════════════════════════╗
