@@ -18,9 +18,9 @@ less than ``outage_after`` seconds after the first timeout since Redis last
 answered, raises :class:`RedisBusy` (answered 503) and keeps the live store.
 Only a refused or lost connection, or timeouts that go on for ``outage_after``
 seconds with no answer and no gap of that long between them, switch to the
-in-memory store. A pooled connection Redis has closed (a restarted or
-rescheduled server) is replaced and the command sent again once before it
-counts as lost.
+in-memory store. A pooled connection idle for more than a second is checked
+with a ``PING`` before use and replaced if Redis has closed it (a restarted or
+rescheduled server); a command is never sent twice.
 
 State another replica must read never goes to the in-memory store: a sign-in's
 state, sessions, delegation grants, API keys, the own-organization lock and the
@@ -46,8 +46,6 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 import redis.asyncio as redis
-from redis.asyncio.retry import Retry
-from redis.backoff import NoBackoff
 
 from app.gatekeeper.config import get_settings
 from app.gatekeeper.metrics import REDIS_FALLBACK_EVENTS, REDIS_RECONNECTIONS
@@ -76,9 +74,15 @@ class RedisUnavailable(Exception):
     memory, where the other replicas cannot see it."""
 
 
+# A connection idle this long is pinged before use. Redis cannot restart faster,
+# so every connection it closed is idle longer than this when it is back.
+_IDLE_CHECK_SECONDS = 1
+
+
 class _BoundedPool(redis.BlockingConnectionPool):
     """A pool whose exhaustion raises :class:`RedisBusy`, not the
-    ``ConnectionError`` that would read as an outage."""
+    ``ConnectionError`` that would read as an outage, and that replaces a
+    connection Redis closed before handing it out."""
 
     async def get_connection(self, *args: Any, **kwargs: Any) -> Any:
         try:
@@ -87,6 +91,14 @@ class _BoundedPool(redis.BlockingConnectionPool):
             if isinstance(exc.__cause__, TimeoutError):
                 raise RedisBusy("no free Redis connection") from exc
             raise
+
+    async def ensure_connection(self, connection: Any) -> None:
+        await super().ensure_connection(connection)
+        try:
+            await connection.check_health()
+        except (redis.ConnectionError, redis.TimeoutError, OSError):
+            await connection.disconnect()
+            await connection.connect()
 
 
 def _open_client(
@@ -104,10 +116,7 @@ def _open_client(
         socket_timeout=socket_timeout,
         socket_connect_timeout=connect_timeout,
         decode_responses=True,
-        # Redis.from_pool keeps the pool's connections, which get no retry of
-        # their own: replace one the server closed and send the command again,
-        # once. Timeouts are not retried: they are overload (RedisBusy).
-        retry=Retry(NoBackoff(), 1, supported_errors=(redis.ConnectionError,)),
+        health_check_interval=_IDLE_CHECK_SECONDS,
     )
     return redis.Redis.from_pool(pool)
 
@@ -503,7 +512,8 @@ class ResilientRedis:
     base_delay:
         Initial retry delay in seconds (default ``1``).
     max_delay:
-        Retry delay cap in seconds (default ``60``).
+        Retry delay cap in seconds (default ``5``): shared state answers 503
+        until the loop finds Redis again.
     max_connections, pool_timeout:
         The pool's size, and how long an operation waits for a free
         connection before :class:`RedisBusy`.
@@ -521,7 +531,7 @@ class ResilientRedis:
         redis_url: str,
         *,
         base_delay: float = 1.0,
-        max_delay: float = 60.0,
+        max_delay: float = 5.0,
         max_connections: int = 36,
         pool_timeout: float = 0.5,
         socket_timeout: float = 1.0,

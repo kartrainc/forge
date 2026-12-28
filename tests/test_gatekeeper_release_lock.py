@@ -61,16 +61,8 @@ class _StubPool:
             raise self.error
         return object()
 
-
-class _StubRetry:
-    """Stands in for redis-py's asyncio ``Retry``: records how it was built."""
-
-    def __init__(self, backoff: Any, retries: int, supported_errors: tuple[type, ...] = ()) -> None:
-        self.backoff, self.retries, self.supported_errors = backoff, retries, supported_errors
-
-
-class _StubNoBackoff:
-    pass
+    async def ensure_connection(self, connection: Any) -> None:
+        pass
 
 
 class _WatchError(Exception):
@@ -91,8 +83,6 @@ def _load_redis_module() -> types.ModuleType:
     stubs = {
         "redis": types.ModuleType("redis"),
         "redis.asyncio": types.ModuleType("redis.asyncio"),
-        "redis.asyncio.retry": types.ModuleType("redis.asyncio.retry"),
-        "redis.backoff": types.ModuleType("redis.backoff"),
         "app": types.ModuleType("app"),
         "app.gatekeeper": types.ModuleType("app.gatekeeper"),
         "app.middleware": types.ModuleType("app.middleware"),
@@ -109,8 +99,6 @@ def _load_redis_module() -> types.ModuleType:
     aio.BlockingConnectionPool = _StubPool  # type: ignore[attr-defined]
     aio.WatchError = _WatchError  # type: ignore[attr-defined]
     stubs["redis"].asyncio = aio  # type: ignore[attr-defined]
-    stubs["redis.asyncio.retry"].Retry = _StubRetry  # type: ignore[attr-defined]
-    stubs["redis.backoff"].NoBackoff = _StubNoBackoff  # type: ignore[attr-defined]
     stubs["app.gatekeeper.config"].get_settings = lambda: types.SimpleNamespace()  # type: ignore[attr-defined]
     stubs["app.middleware.log_redaction"].redact_url = lambda url: url  # type: ignore[attr-defined]
     saved = {name: sys.modules.get(name) for name in stubs}

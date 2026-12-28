@@ -2196,11 +2196,10 @@ async def test_a_busy_redis_answers_503_and_keeps_every_session(runtime):
     assert after.status_code == 200
 
 
-async def test_a_closed_pooled_connection_is_replaced_once_and_timeouts_are_not_retried():
-    """Redis.from_pool gives the pool's connections no retry of their own: a
-    connection the server closed (a restarted Redis) failed its first command
-    and switched the process to memory."""
-    import redis.asyncio as redis_asyncio
+async def test_an_idle_pooled_connection_is_pinged_and_no_command_is_sent_twice():
+    """A connection the server closed (a restarted Redis) failed its first
+    command and switched the process to memory. It is now pinged before use
+    when idle; a retried command could run twice (a GETDEL, a SET NX)."""
     from app.gatekeeper import redis as redis_module
 
     client = redis_module._open_client(
@@ -2212,8 +2211,8 @@ async def test_a_closed_pooled_connection_is_replaced_once_and_timeouts_are_not_
     )
     try:
         connection = client.connection_pool.make_connection()
-        assert connection.retry.get_retries() == 1
-        assert set(connection.retry._supported_errors) == {redis_asyncio.ConnectionError}
+        assert connection.health_check_interval == 1
+        assert connection.retry.get_retries() == 0
     finally:
         await client.aclose()
 

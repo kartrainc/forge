@@ -26,12 +26,9 @@ recreated a day earlier:
 
 Two things went wrong:
 
-- **A closed connection is not retried.** ADR-018 builds the client with
-  `Redis.from_pool`. redis-py gives connections the client's retry
-  (exponential with jitter, three attempts) only when the client builds its
-  own pool; a pool's own connections get `Retry(NoBackoff(), 0)`. The first
-  command on a socket the server closed fails, though a new connection would
-  answer.
+- **A closed connection is handed out.** The pool checks a connection only
+  for data already waiting on it, which a socket to a vanished pod does not
+  show. The first command on it fails, though a new connection would answer.
 - **State other replicas read falls back to one process's memory.** OIDC
   state, server sessions, delegation grants, API-key records, the
   own-organization lock and tenant routes are written by one replica and
@@ -42,11 +39,14 @@ Two things went wrong:
 
 ## Decision
 
-1. **One retry on a lost connection.** The pool's connections get
-   `Retry(NoBackoff(), 1, supported_errors=(redis.ConnectionError,))`: a
-   command whose connection was closed is sent again once, on a new
-   connection, at once. A timeout is not retried: under ADR-018 it is
-   overload (`RedisBusy`), and a retry would double the load that caused it.
+1. **Ping an idle connection before use.** The pool's connections get
+   `health_check_interval=1`, and the pool runs the check when it hands one
+   out: a connection idle for more than a second sends `PING` first, and one
+   whose `PING` fails is reconnected before the command is sent. Redis cannot
+   restart within a second, so every connection it closed is caught. Busy
+   connections are never pinged. Commands are never retried: a command whose
+   connection drops after Redis ran it would run twice (a `GETDEL` would lose
+   the sign-in's state, a `SET NX` would find its own lock).
 2. **A `shared` view that never falls back.** `ResilientRedis.shared` has
    the same commands and pipeline, run on the same connection and the same
    outage rules, but while Redis cannot be reached it raises
@@ -61,15 +61,17 @@ Two things went wrong:
 4. **503, not 500.** A generated exception handler answers
    `RedisUnavailable` with 503 `{"code": "unavailable"}` and
    `Retry-After: 2`, counted by `gatekeeper_redis_unavailable_refusals_total`.
+5. **Reconnect within 5 s.** The reconnect loop's backoff is capped at 5 s,
+   not 60 s: memory no longer hides the time until it finds Redis again.
 
 ## Alternatives considered
 
-- **The client's default retry.** It applies only when the client builds its
-  pool, which ADR-018's bounded, blocking pool rules out; and it retries
-  timeouts with backoff, which ADR-018 treats as overload.
-- **Health checks on idle connections (`health_check_interval`).** A `PING`
-  before a command on a connection idle past the interval. It narrows the
-  window but does not close it, and adds a round trip to the hot path.
+- **Retry a command on `ConnectionError`.** It replaces a closed connection
+  too, but cannot tell a command Redis never received from one whose answer
+  was lost: `GETDEL` and `SET NX` are not safe to repeat.
+- **Ping before every command.** A round trip on every command, on the hot
+  path ADR-018 made cheaper; an idle connection is the only one that can be
+  stale after a restart.
 - **Sticky sessions.** Traefik would send a sign-in's callback to the replica
   that started it, but sessions, grants, keys and locks would still split
   between replicas, and a replica's restart would still lose them.
@@ -79,14 +81,16 @@ Two things went wrong:
 
 ## Consequences
 
-- A Redis pod that moves no longer switches a healthy process to memory: the
-  first command on each stale connection reconnects and answers.
+- A Redis pod that moves no longer switches a healthy process to memory: a
+  stale connection is replaced before its command is sent.
+- A command on a connection idle for more than a second costs one more round
+  trip; under load connections are reused before that.
 - While Redis is down, sign-in, sign-out, session checks, API-key routes and
   tenant routes answer 503 with `Retry-After` on every replica, instead of
   a degraded answer on some of them. A single replica no longer signs users
   in from memory during an outage.
 - After an outage, shared state answers again once the reconnect loop finds
-  Redis (its backoff is capped at 60 s); until then it answers 503.
+  Redis, within 5 s; until then it answers 503.
 - The rate limiter and the internal-token cache behave as before.
 - Tests that fake Redis must give their fake a `shared` attribute.
 

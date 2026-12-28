@@ -5,14 +5,15 @@ was rescheduled:
 
 - The pool's connections, which the server had closed, were reused: the first
   command on one failed as a lost connection, and the whole process switched
-  to its in-memory store. ``Redis.from_pool`` gives the pool's connections no
-  retry of their own, so nothing replaced the closed one.
+  to its in-memory store. Nothing checked a connection before handing it
+  out.
 - In memory, ``/auth/login`` stored a sign-in's state where only that replica
   could read it; the ``/callback`` that reached the other replica found none
   and answered 400. Sessions, grants and API keys fared the same way.
 
-A closed connection is now replaced and the command sent again once, and the
-shared view (``ResilientRedis.shared``) raises ``RedisUnavailable`` (503) while
+A connection idle for more than a second is now pinged before use and
+replaced if Redis closed it, without sending any command twice, and the shared
+view (``ResilientRedis.shared``) raises ``RedisUnavailable`` (503) while
 Redis is down instead of reading or writing memory. Rate-limit counters and
 caches keep the fallback.
 
@@ -47,7 +48,7 @@ def _down(gk_redis: Any) -> Any:
     return store
 
 
-def test_a_closed_connection_is_replaced_once_and_a_timeout_never_retried(
+def test_connections_are_pinged_when_idle_and_commands_never_retried(
     gk_redis: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     built: dict[str, Any] = {}
@@ -70,10 +71,53 @@ def test_a_closed_connection_is_replaced_once_and_a_timeout_never_retried(
         )
         == "pool"
     )
-    retry = built["retry"]
-    assert retry.retries == 1
-    assert retry.supported_errors == (gk_redis.redis.ConnectionError,)
-    assert isinstance(retry.backoff, gk_redis.NoBackoff)
+    assert built["health_check_interval"] == 1
+    assert "retry" not in built
+
+
+class _Connection:
+    def __init__(self, error: BaseException | None = None) -> None:
+        self.error = error
+        self.calls: list[str] = []
+
+    async def check_health(self) -> None:
+        self.calls.append("ping")
+        if self.error is not None:
+            raise self.error
+
+    async def disconnect(self) -> None:
+        self.calls.append("disconnect")
+
+    async def connect(self) -> None:
+        self.calls.append("connect")
+
+
+@pytest.mark.parametrize("error", [_RedisError("closed by server"), _RedisTimeout(), OSError()])
+def test_a_connection_that_fails_its_ping_is_replaced_before_use(
+    gk_redis: Any, error: BaseException
+) -> None:
+    connection = _Connection(error)
+    asyncio.run(gk_redis._BoundedPool().ensure_connection(connection))
+    assert connection.calls == ["ping", "disconnect", "connect"]
+
+
+def test_a_live_connection_is_handed_out_as_it_is(gk_redis: Any) -> None:
+    connection = _Connection()
+    asyncio.run(gk_redis._BoundedPool().ensure_connection(connection))
+    assert connection.calls == ["ping"]
+
+
+def test_redis_down_after_a_failed_ping_is_a_lost_connection(gk_redis: Any) -> None:
+    class _Unreachable(_Connection):
+        async def connect(self) -> None:
+            raise _RedisError("connection refused")
+
+    with pytest.raises(_RedisError):
+        asyncio.run(gk_redis._BoundedPool().ensure_connection(_Unreachable(_RedisError())))
+
+
+def test_shared_state_waits_at_most_five_seconds_for_the_reconnect_loop(gk_redis: Any) -> None:
+    assert gk_redis.ResilientRedis("redis://unused")._max_delay == 5.0
 
 
 @pytest.mark.parametrize(
